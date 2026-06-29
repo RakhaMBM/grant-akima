@@ -1,4 +1,14 @@
 node_modules/
 .DS_Store
 *.log
+
+# Секреты и данные — НИКОГДА не коммитить
+.env
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Локальные настройки preview
 .claude/launch.json
