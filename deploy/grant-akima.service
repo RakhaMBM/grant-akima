@@ -1,0 +1,23 @@
+[Unit]
+Description=Grant Akima portal (Node.js)
+After=network.target
+
+[Service]
+Type=simple
+User=grant
+Group=grant
+WorkingDirectory=/opt/grant-akima
+EnvironmentFile=/opt/grant-akima/.env
+ExecStart=/usr/bin/node server/server.js
+Restart=on-failure
+RestartSec=5
+
+# Усиление безопасности процесса
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/grant-akima/data
+
+[Install]
+WantedBy=multi-user.target

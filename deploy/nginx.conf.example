@@ -1,0 +1,22 @@
+# Конфиг nginx для портала грантов.
+# Положить в /etc/nginx/sites-available/grant-akima и сделать симлинк в sites-enabled.
+# ЗАМЕНИТЕ example.com на ваш домен. После проверки запустите certbot — он сам
+# добавит блок listen 443 с TLS и редирект с http на https.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name example.com www.example.com;
+
+    # Ограничение размера тела запроса (анкета небольшая)
+    client_max_body_size 128k;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
