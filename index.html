@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Гранты Акима области Абай</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes fadeInDown { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+    .animate-fade-in { animation: fadeIn 0.4s ease-out; }
+    .animate-fade-in-down { animation: fadeInDown 0.4s ease-out; }
+    body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .line-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-800">
+  <div id="app"></div>
+
+  <script>
+  // ===================== ДАННЫЕ-СПРАВОЧНИКИ =====================
+  const QUOTAS = [
+    { id: 'q1', label: 'Инвалиды I, II групп, инвалиды с детства, дети-инвалиды' },
+    { id: 'q2', label: 'Ветераны боевых действий, приравненные к ветеранам ВОВ' },
+    { id: 'q3', label: 'Сельская молодежь (социально-экономическое развитие села)' },
+    { id: 'q4', label: 'Лица казахской национальности, не являющиеся гражданами РК' },
+    { id: 'q5', label: 'Дети-сироты и дети, оставшиеся без попечения родителей' },
+    { id: 'q6', label: 'Сельская молодежь, переселяющаяся в определяемые регионы' },
+    { id: 'q7', label: 'Дети из семей, воспитывающих 4 и более несовершеннолетних детей' },
+    { id: 'q8', label: 'Дети из неполных семей (статус не менее 3 лет)' },
+    { id: 'q9', label: 'Дети из семей, воспитывающих детей-инвалидов' }
+  ];
+
+  const ACHIEVEMENTS = [
+    { id: 'a1', label: 'Аттестат с отличием' },
+    { id: 'a2', label: 'Алтын белгі' },
+    { id: 'a3', label: 'Лица, награжденные знаком отличия за проявленный патриотизм' },
+    { id: 'a4', label: 'Победитель международных олимпиад' },
+    { id: 'a5', label: 'Победитель международных конкурсов научных проектов' },
+    { id: 'a6', label: 'Победитель международных исполнительских конкурсов' },
+    { id: 'a7', label: 'Победитель международных спортивных соревнований' },
+    { id: 'a8', label: 'Победитель республиканских олимпиад' },
+    { id: 'a9', label: 'Победитель республиканских конкурсов научных проектов' },
+    { id: 'a10', label: 'Призер республиканского конкурса исполнителей' },
+    { id: 'a11', label: 'Победитель республиканских спартакиад' },
+    { id: 'a12', label: 'Победитель Президентской олимпиады' }
+  ];
+
+  // ===================== СОСТОЯНИЕ =====================
+  const defaultWeights = {
+    grade5: 2,
+    grade4: 1,
+    grade3: 0,
+    gpaMultiplier: 10,
+    ...QUOTAS.reduce((acc, q) => ({ ...acc, [q.id]: 5 }), {}),
+    ...ACHIEVEMENTS.reduce((acc, a) => ({ ...acc, [a.id]: 10 }), {})
+  };
+
+  function load(key, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? fallback : JSON.parse(v);
+    } catch (e) { return fallback; }
+  }
+  function save(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+  }
+
+  const state = {
+    activeTab: 'home',
+    isMenuOpen: false,
+    applicants: load('applicants', []),
+    isRanked: load('isRanked', false),
+    grantCount: load('grantCount', 50),
+    isAdminAuthenticated: false,
+    weights: { ...defaultWeights, ...load('weights', {}) },
+    activeAdminTab: 'settings',
+    notification: ''
+  };
+
+  // ===================== УТИЛИТЫ =====================
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function icon(name, size) {
+    size = size || 18;
+    return '<i data-lucide="' + name + '" style="width:' + size + 'px;height:' + size + 'px;display:inline-block"></i>';
+  }
+  function num(v) { return Number(v) || 0; }
+
+  let notifTimer = null;
+  function showNotification(msg) {
+    state.notification = msg;
+    render();
+    clearTimeout(notifTimer);
+    notifTimer = setTimeout(() => { state.notification = ''; render(); }, 3000);
+  }
+
+  function calculateScore(app) {
+    const w = state.weights;
+    let score = num(app.totalEnt) + num(app.creativeExam1) + num(app.creativeExam2);
+    score += num(app.grade5Count) * w.grade5 + num(app.grade4Count) * w.grade4 + num(app.grade3Count) * w.grade3;
+    score += num(app.gpa) * w.gpaMultiplier;
+    QUOTAS.forEach(q => { if (app.quotas && app.quotas[q.id]) score += w[q.id]; });
+    ACHIEVEMENTS.forEach(a => { if (app.achievements && app.achievements[a.id]) score += w[a.id]; });
+    return score;
+  }
+
+  // ===================== ДЕЙСТВИЯ =====================
+  function setTab(id) { state.activeTab = id; state.isMenuOpen = false; render(); }
+  function toggleMenu() { state.isMenuOpen = !state.isMenuOpen; render(); }
+  function setAdminTab(id) { state.activeAdminTab = id; render(); }
+
+  function updateWeight(name, value) { state.weights[name] = num(value); save('weights', state.weights); }
+  function updateGrantCount(value) { state.grantCount = num(value); save('grantCount', state.grantCount); }
+
+  function rankAndPublish() {
+    state.isRanked = true; save('isRanked', true);
+    showNotification('Списки успешно отранжированы и опубликованы!');
+  }
+  function unpublish() {
+    state.isRanked = false; save('isRanked', false);
+    showNotification('Результаты скрыты от пользователей.');
+  }
+  function adminLogin(event) {
+    event.preventDefault();
+    const pwd = document.getElementById('admin-password').value;
+    if (pwd === 'admin123') {
+      state.isAdminAuthenticated = true; render();
+    } else {
+      const el = document.getElementById('login-error');
+      if (el) el.textContent = 'Неверный пароль. Введите "admin123" для демо-доступа.';
+    }
+    return false;
+  }
+  function adminLogout() { state.isAdminAuthenticated = false; render(); }
+
+  function submitForm(event) {
+    event.preventDefault();
+    const f = document.getElementById('application-form');
+    const get = (n) => { const el = f.elements[n]; return el ? el.value : ''; };
+
+    const quotas = {};
+    QUOTAS.forEach(q => { const el = f.elements['quota_' + q.id]; quotas[q.id] = !!(el && el.checked); });
+    const achievements = {};
+    ACHIEVEMENTS.forEach(a => { const el = f.elements['ach_' + a.id]; achievements[a.id] = !!(el && el.checked); });
+
+    const finalData = {
+      id: Date.now().toString(),
+      date: new Date().toLocaleDateString('ru-RU'),
+      fullName: get('fullName'),
+      iin: get('iin'),
+      region: get('region'),
+      totalEnt: num(get('totalEnt')),
+      subject1: get('subject1'),
+      subject2: get('subject2'),
+      studyForm: get('studyForm'),
+      opGroup: get('opGroup'),
+      universityCode: get('universityCode'),
+      creativeExam1: num(get('creativeExam1')),
+      creativeExam2: num(get('creativeExam2')),
+      grade5Count: num(get('grade5Count')),
+      grade4Count: num(get('grade4Count')),
+      grade3Count: num(get('grade3Count')),
+      gpa: num(get('gpa')),
+      quotas: quotas,
+      achievements: achievements,
+      achievementCodes: get('achievementCodes')
+    };
+    state.applicants.push(finalData);
+    save('applicants', state.applicants);
+    showNotification('Заявка успешно принята!');
+    setTab('home');
+    return false;
+  }
+
+  // ===================== КОМПОНЕНТЫ (HTML-строки) =====================
+  function navButton(id, iconName, label, isAdmin) {
+    const active = state.activeTab === id;
+    let cls = 'flex items-center space-x-2 px-4 py-2 rounded-lg transition-colors duration-200 w-full md:w-auto ';
+    if (active) cls += 'bg-[#00AEC7] text-white shadow-md';
+    else if (isAdmin) cls += 'text-gray-600 hover:bg-gray-100 border border-gray-200';
+    else cls += 'text-gray-700 hover:bg-blue-50';
+    return '<button onclick="setTab(\'' + id + '\')" class="' + cls + '">' +
+      icon(iconName, 18) + '<span class="font-medium">' + label + '</span></button>';
+  }
+
+  function input(opts) {
+    const { label, name, type = 'text', required = false, placeholder = '', step } = opts;
+    return '' +
+      '<div class="flex flex-col">' +
+        '<label class="text-sm font-medium text-gray-700 mb-2">' + label +
+          (required ? ' <span class="text-red-500">*</span>' : '') + '</label>' +
+        '<input type="' + type + '" name="' + name + '"' +
+          (required ? ' required' : '') +
+          (step ? ' step="' + step + '"' : '') +
+          ' placeholder="' + esc(placeholder) + '"' +
+          ' class="px-4 py-3 rounded-lg border border-gray-300 focus:ring-2 focus:ring-[#00AEC7] focus:border-transparent outline-none transition-all bg-gray-50 focus:bg-white" />' +
+      '</div>';
+  }
+
+  function sectionWrap(title, innerHtml) {
+    return '' +
+      '<div class="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
+        '<h3 class="text-xl font-bold text-gray-900 mb-6 border-b pb-4 flex items-center">' +
+          '<span class="w-2 h-6 bg-[#00AEC7] rounded-full mr-3"></span>' + title + '</h3>' +
+        '<div class="grid grid-cols-1 md:grid-cols-2 gap-6">' + innerHtml + '</div>' +
+      '</div>';
+  }
+
+  function homeView() {
+    const cards = [
+      { icon: 'file-text', title: 'Удобная подача', desc: 'Заполните единую форму онлайн без необходимости посещения учреждений.' },
+      { icon: 'calculator', title: 'Прозрачный расчет', desc: 'Автоматизированная система подсчета баллов с учетом всех льгот и достижений.' },
+      { icon: 'check-circle', title: 'Честный отбор', desc: 'Открытая публикация результатов ранжирования списков абитуриентов.' }
+    ].map(item => '' +
+      '<div class="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 hover:shadow-md transition-shadow">' +
+        '<div class="w-14 h-14 bg-blue-50 rounded-xl flex items-center justify-center mb-6 text-[#00AEC7]">' +
+          icon(item.icon, 28) + '</div>' +
+        '<h3 class="text-xl font-bold text-gray-900 mb-3">' + item.title + '</h3>' +
+        '<p class="text-gray-600">' + item.desc + '</p>' +
+      '</div>').join('');
+
+    return '' +
+      '<div class="space-y-12 animate-fade-in">' +
+        '<div class="relative bg-white rounded-3xl overflow-hidden shadow-xl">' +
+          '<div class="absolute top-0 right-0 -mr-20 -mt-20 w-96 h-96 rounded-full bg-[#00AEC7] opacity-10 blur-3xl pointer-events-none"></div>' +
+          '<div class="absolute bottom-0 left-0 -ml-20 -mb-20 w-80 h-80 rounded-full bg-[#FDB913] opacity-10 blur-3xl pointer-events-none"></div>' +
+          '<div class="relative px-8 py-16 sm:px-16 sm:py-24 text-center sm:text-left flex flex-col sm:flex-row items-center justify-between">' +
+            '<div class="max-w-2xl">' +
+              '<div class="inline-block px-4 py-1.5 rounded-full bg-blue-50 text-[#00AEC7] font-semibold text-sm mb-6 border border-blue-100">Прием заявок 2026 открыт</div>' +
+              '<h1 class="text-4xl sm:text-5xl font-extrabold text-gray-900 tracking-tight mb-6">Гранты Акима <br class="hidden sm:block" /><span class="text-[#00AEC7]">области Абай</span></h1>' +
+              '<p class="text-lg text-gray-600 mb-10 leading-relaxed">Единый портал для сбора заявок абитуриентов, претендующих на получение образовательного гранта за счет средств местного бюджета. Поддерживаем таланты нашего региона.</p>' +
+              '<button onclick="setTab(\'form\')" class="w-full sm:w-auto inline-flex justify-center items-center px-8 py-4 bg-[#00AEC7] hover:bg-[#0096ab] text-white text-lg font-bold rounded-xl shadow-lg hover:shadow-xl transition-all duration-300 transform hover:-translate-y-1">Заполнить анкету ' + icon('chevron-right', 20) + '</button>' +
+            '</div>' +
+            '<div class="hidden lg:flex w-72 h-72 bg-gradient-to-tr from-[#00AEC7] to-[#FDB913] rounded-3xl shadow-2xl items-center justify-center transform rotate-3 hover:rotate-0 transition-transform duration-500 text-white">' +
+              icon('trophy', 120) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="grid grid-cols-1 md:grid-cols-3 gap-8">' + cards + '</div>' +
+      '</div>';
+  }
+
+  function formView() {
+    const quotasHtml = QUOTAS.map(q => '' +
+      '<label class="flex items-start cursor-pointer group">' +
+        '<div class="flex items-center h-5"><input type="checkbox" name="quota_' + q.id + '" class="w-5 h-5 text-[#00AEC7] border-gray-300 rounded focus:ring-[#00AEC7]" /></div>' +
+        '<div class="ml-3 text-sm"><span class="text-gray-700 group-hover:text-gray-900 transition-colors">' + q.label + '</span></div>' +
+      '</label>').join('');
+
+    const achHtml = ACHIEVEMENTS.map(a => '' +
+      '<label class="flex items-start cursor-pointer group">' +
+        '<div class="flex items-center h-5"><input type="checkbox" name="ach_' + a.id + '" class="w-5 h-5 text-[#FDB913] border-gray-300 rounded focus:ring-[#FDB913]" /></div>' +
+        '<div class="ml-3 text-sm"><span class="text-gray-700 group-hover:text-gray-900 transition-colors">' + a.label + '</span></div>' +
+      '</label>').join('');
+
+    return '' +
+      '<div class="max-w-4xl mx-auto animate-fade-in">' +
+        '<div class="mb-8 text-center">' +
+          '<h2 class="text-3xl font-bold text-gray-900 mb-3">Анкета претендента</h2>' +
+          '<p class="text-gray-600">Пожалуйста, внимательно заполните все поля. Достоверность данных проверяется.</p>' +
+        '</div>' +
+        '<form id="application-form" onsubmit="return submitForm(event)">' +
+          sectionWrap('Личные данные',
+            input({ label: 'ФИО', name: 'fullName', required: true, placeholder: 'Иванов Иван Иванович' }) +
+            input({ label: 'ИИН', name: 'iin', required: true, placeholder: '012345678901' }) +
+            input({ label: 'Населенный пункт / Регион', name: 'region', required: true, placeholder: 'г. Семей' })
+          ) +
+          sectionWrap('Сведения об образовании и ЕНТ',
+            '<div class="md:col-span-2">' + input({ label: 'Количество баллов ЕНТ, КТ (всего)', name: 'totalEnt', type: 'number', required: true }) + '</div>' +
+            input({ label: '1 профильный предмет', name: 'subject1', required: true }) +
+            input({ label: '2 профильный предмет', name: 'subject2', required: true }) +
+            '<div class="flex flex-col"><label class="text-sm font-medium text-gray-700 mb-2">Форма обучения</label>' +
+              '<select name="studyForm" class="px-4 py-3 rounded-lg border border-gray-300 focus:ring-2 focus:ring-[#00AEC7] outline-none bg-gray-50 focus:bg-white">' +
+                '<option value="полная">Полная</option><option value="сокращенная">Сокращенная</option></select></div>' +
+            input({ label: 'Группа образовательных программ', name: 'opGroup', required: true, placeholder: 'В059' }) +
+            input({ label: 'Код университета', name: 'universityCode', required: true, placeholder: '055' }) +
+            input({ label: '1 балл творческого экзамена', name: 'creativeExam1', type: 'number', placeholder: 'Оставьте пустым, если нет' }) +
+            input({ label: '2 балл творческого экзамена', name: 'creativeExam2', type: 'number', placeholder: 'Оставьте пустым, если нет' })
+          ) +
+          sectionWrap('Оценки в аттестате',
+            input({ label: "Количество оценок '5'", name: 'grade5Count', type: 'number', required: true }) +
+            input({ label: "Количество оценок '4'", name: 'grade4Count', type: 'number', required: true }) +
+            input({ label: "Количество оценок '3'", name: 'grade3Count', type: 'number', required: true }) +
+            input({ label: 'Средний балл аттестата', name: 'gpa', type: 'number', step: '0.01', required: true, placeholder: 'Например: 4.8' })
+          ) +
+          '<div class="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
+            '<h3 class="text-xl font-bold text-gray-900 mb-6 border-b pb-4">Квоты</h3>' +
+            '<div class="space-y-4">' + quotasHtml + '</div></div>' +
+          '<div class="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
+            '<h3 class="text-xl font-bold text-gray-900 mb-6 border-b pb-4">Преимущественное право (Достижения)</h3>' +
+            '<div class="mb-6">' + input({ label: 'Код предметов олимпиады, секции научных соревнований, конкурсов', name: 'achievementCodes', placeholder: 'Укажите коды, если применимо' }) + '</div>' +
+            '<div class="space-y-4">' + achHtml + '</div></div>' +
+          '<div class="flex justify-end pt-4 pb-12">' +
+            '<button type="submit" class="flex items-center px-8 py-4 bg-[#00AEC7] hover:bg-[#0096ab] text-white text-lg font-bold rounded-xl shadow-lg transition-all transform hover:-translate-y-1">' +
+              icon('save', 20) + '<span class="ml-2">Отправить заявку</span></button></div>' +
+        '</form>' +
+      '</div>';
+  }
+
+  function adminLoginView() {
+    return '' +
+      '<div class="flex items-center justify-center py-20 animate-fade-in">' +
+        '<div class="bg-white p-8 rounded-2xl shadow-lg border border-gray-100 w-full max-w-md">' +
+          '<div class="w-16 h-16 bg-blue-50 rounded-full flex items-center justify-center mx-auto mb-6 text-[#00AEC7]">' + icon('lock', 32) + '</div>' +
+          '<h2 class="text-2xl font-bold text-center text-gray-900 mb-2">Вход в Панель управления</h2>' +
+          '<p class="text-center text-gray-500 mb-8">Для доступа требуются права администратора</p>' +
+          '<form onsubmit="return adminLogin(event)" class="space-y-6">' +
+            '<div>' +
+              '<label class="block text-sm font-medium text-gray-700 mb-2">Пароль (введите admin123)</label>' +
+              '<input id="admin-password" type="password" required placeholder="Введите пароль..." class="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-[#00AEC7] outline-none transition-all" />' +
+              '<p id="login-error" class="text-red-500 text-sm mt-2"></p>' +
+            '</div>' +
+            '<button type="submit" class="w-full flex justify-center items-center px-6 py-3 bg-[#00AEC7] hover:bg-[#0096ab] text-white font-bold rounded-xl shadow-md transition-all">Войти</button>' +
+          '</form>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function adminView() {
+    const w = state.weights;
+    const baseGrades = [
+      { id: 'grade5', l: 'За каждую "5"' }, { id: 'grade4', l: 'За каждую "4"' },
+      { id: 'grade3', l: 'За каждую "3"' }, { id: 'gpaMultiplier', l: 'Множитель среднего балла' }
+    ].map(item => '' +
+      '<div class="flex items-center justify-between"><span class="text-sm text-gray-700">' + item.l + '</span>' +
+        '<input type="number" value="' + w[item.id] + '" onchange="updateWeight(\'' + item.id + '\', this.value)" class="w-20 px-2 py-1 border border-gray-300 rounded text-center outline-none focus:border-[#00AEC7]" /></div>').join('');
+
+    const quotaWeights = QUOTAS.map(q => '' +
+      '<div class="flex flex-col border-b border-gray-100 pb-2">' +
+        '<span class="text-xs text-gray-500 mb-1 leading-tight h-8 line-clamp-2">' + q.label + '</span>' +
+        '<input type="number" value="' + w[q.id] + '" onchange="updateWeight(\'' + q.id + '\', this.value)" class="w-full px-3 py-1 border border-gray-300 rounded outline-none focus:border-[#00AEC7] text-sm font-medium" /></div>').join('');
+
+    const achWeights = ACHIEVEMENTS.map(a => '' +
+      '<div class="flex flex-col border-b border-gray-100 pb-2">' +
+        '<span class="text-xs text-gray-500 mb-1 leading-tight h-8 line-clamp-2">' + a.label + '</span>' +
+        '<input type="number" value="' + w[a.id] + '" onchange="updateWeight(\'' + a.id + '\', this.value)" class="w-full px-3 py-1 border border-gray-300 rounded outline-none focus:border-[#FDB913] text-sm font-medium" /></div>').join('');
+
+    const settingsTab = '' +
+      '<div class="grid grid-cols-1 lg:grid-cols-3 gap-8">' +
+        '<div class="lg:col-span-1 space-y-8">' +
+          '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
+            '<h3 class="text-lg font-bold text-gray-900 mb-4 flex items-center text-[#00AEC7]">' + icon('shield-alert', 20) + '<span class="ml-2 text-gray-900">Базовые настройки</span></h3>' +
+            '<div class="mb-4"><label class="block text-sm font-medium text-gray-700 mb-2">Количество выделяемых грантов</label>' +
+              '<input type="number" value="' + state.grantCount + '" onchange="updateGrantCount(this.value)" class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#00AEC7] outline-none font-bold text-xl" /></div></div>' +
+          '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
+            '<h3 class="text-lg font-bold text-gray-900 mb-4">Ценность оценок (баллы)</h3>' +
+            '<div class="space-y-4">' + baseGrades + '</div></div>' +
+        '</div>' +
+        '<div class="lg:col-span-2 bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
+          '<h3 class="text-lg font-bold text-gray-900 mb-6">Стоимость критериев (доп. баллы к ЕНТ)</h3>' +
+          '<div class="mb-8"><h4 class="font-semibold text-gray-700 bg-gray-50 py-2 px-4 rounded mb-4">Социальные квоты</h4>' +
+            '<div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 px-4">' + quotaWeights + '</div></div>' +
+          '<div><h4 class="font-semibold text-gray-700 bg-gray-50 py-2 px-4 rounded mb-4">Достижения (Преимущественное право)</h4>' +
+            '<div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 px-4">' + achWeights + '</div></div>' +
+        '</div>' +
+      '</div>';
+
+    let candidatesRows;
+    if (state.applicants.length === 0) {
+      candidatesRows = '<tr><td colspan="4" class="px-6 py-12 text-center text-gray-500">Нет поданных заявок</td></tr>';
+    } else {
+      candidatesRows = state.applicants.map(app => '' +
+        '<tr class="hover:bg-gray-50">' +
+          '<td class="px-6 py-4"><div class="font-medium text-gray-900">' + esc(app.fullName) + '</div>' +
+            '<div class="text-xs text-gray-500">ИИН: ' + esc(app.iin) + ' | ' + esc(app.region) + '</div></td>' +
+          '<td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">' + app.totalEnt + '</td>' +
+          '<td class="px-6 py-4"><div class="text-sm text-gray-900">' + esc(app.opGroup) + '</div>' +
+            '<div class="text-xs text-gray-500">ВУЗ: ' + esc(app.universityCode) + '</div></td>' +
+          '<td class="px-6 py-4 whitespace-nowrap"><span class="px-3 py-1 inline-flex text-sm leading-5 font-bold rounded-full bg-blue-100 text-blue-800">' +
+            calculateScore(app).toFixed(1) + '</span></td>' +
+        '</tr>').join('');
+    }
+
+    const candidatesTab = '' +
+      '<div class="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden"><div class="overflow-x-auto">' +
+        '<table class="min-w-full divide-y divide-gray-200"><thead class="bg-gray-50"><tr>' +
+          '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Кандидат</th>' +
+          '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">ЕНТ</th>' +
+          '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Спец. / ОП</th>' +
+          '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Расчетный балл</th>' +
+        '</tr></thead><tbody class="bg-white divide-y divide-gray-200">' + candidatesRows + '</tbody></table>' +
+      '</div></div>';
+
+    const rankBtn = state.isRanked
+      ? '<button onclick="unpublish()" class="flex items-center px-6 py-2.5 rounded-lg font-bold shadow-md transition-all bg-red-50 hover:bg-red-100 text-red-600 border border-red-200">Скрыть результаты</button>'
+      : '<button onclick="rankAndPublish()" class="flex items-center px-6 py-2.5 rounded-lg font-bold shadow-md transition-all bg-green-600 hover:bg-green-700 text-white">Ранжировать и Опубликовать</button>';
+
+    return '' +
+      '<div class="animate-fade-in">' +
+        '<div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
+          '<div><h2 class="text-2xl font-bold text-gray-900">Панель управления</h2>' +
+            '<p class="text-gray-500 mt-1">Настройка критериев и управление списками</p></div>' +
+          '<div class="mt-4 md:mt-0 flex flex-wrap items-center gap-3">' + rankBtn +
+            '<button onclick="adminLogout()" class="flex items-center px-4 py-2.5 rounded-lg font-medium bg-gray-100 hover:bg-gray-200 text-gray-700 transition-all border border-gray-200">' +
+              icon('log-out', 18) + '<span class="ml-2">Выйти</span></button></div>' +
+        '</div>' +
+        '<div class="flex mb-6 space-x-2">' +
+          '<button onclick="setAdminTab(\'settings\')" class="px-4 py-2 rounded-lg font-medium ' + (state.activeAdminTab === 'settings' ? 'bg-gray-800 text-white' : 'bg-white text-gray-600 border') + '">Настройки отбора</button>' +
+          '<button onclick="setAdminTab(\'candidates\')" class="px-4 py-2 rounded-lg font-medium flex items-center ' + (state.activeAdminTab === 'candidates' ? 'bg-gray-800 text-white' : 'bg-white text-gray-600 border') + '">Кандидаты <span class="ml-2 bg-gray-200 text-gray-800 px-2 py-0.5 rounded-full text-xs">' + state.applicants.length + '</span></button>' +
+        '</div>' +
+        (state.activeAdminTab === 'settings' ? settingsTab : candidatesTab) +
+      '</div>';
+  }
+
+  function resultsView() {
+    if (!state.isRanked) {
+      return '' +
+        '<div class="flex flex-col items-center justify-center py-20 animate-fade-in text-center">' +
+          '<div class="w-20 h-20 bg-gray-100 rounded-full flex items-center justify-center mb-6 text-gray-400">' + icon('shield-alert', 40) + '</div>' +
+          '<h2 class="text-3xl font-bold text-gray-900 mb-4">Результаты еще не опубликованы</h2>' +
+          '<p class="text-gray-500 max-w-md">Комиссия еще проводит проверку и ранжирование списков. Пожалуйста, зайдите позже.</p>' +
+        '</div>';
+    }
+    const ranked = [...state.applicants].sort((a, b) => calculateScore(b) - calculateScore(a));
+
+    let rows;
+    if (ranked.length === 0) {
+      rows = '<tr><td colspan="4" class="px-6 py-12 text-center text-gray-500">Список кандидатов пуст</td></tr>';
+    } else {
+      rows = ranked.map((app, index) => {
+        const isWinner = index < state.grantCount;
+        const status = isWinner
+          ? '<span class="inline-flex items-center px-4 py-1.5 rounded-full text-sm font-bold bg-green-100 text-green-800 border border-green-200">' + icon('trophy', 16) + '<span class="ml-1.5">Обладатель гранта</span></span>'
+          : '<span class="inline-flex px-4 py-1.5 rounded-full text-sm font-medium bg-gray-100 text-gray-600 border border-gray-200">Резерв</span>';
+        return '<tr class="' + (isWinner ? 'bg-green-50 hover:bg-green-100' : 'hover:bg-gray-50') + '">' +
+          '<td class="px-6 py-4 whitespace-nowrap font-medium text-gray-500">' + (index + 1) + '</td>' +
+          '<td class="px-6 py-4"><div class="font-bold text-gray-900">' + esc(app.fullName) + '</div><div class="text-xs text-gray-500">' + esc(app.iin) + '</div></td>' +
+          '<td class="px-6 py-4 whitespace-nowrap"><span class="font-bold text-lg text-gray-800">' + calculateScore(app).toFixed(1) + '</span></td>' +
+          '<td class="px-6 py-4 whitespace-nowrap text-center">' + status + '</td></tr>';
+      }).join('');
+    }
+
+    return '' +
+      '<div class="animate-fade-in max-w-6xl mx-auto">' +
+        '<div class="mb-8 text-center"><h2 class="text-3xl font-bold text-gray-900 mb-3">Официальные результаты отбора</h2>' +
+          '<p class="text-gray-600">Список обладателей гранта Акима области Абай</p></div>' +
+        '<div class="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden"><div class="overflow-x-auto">' +
+          '<table class="min-w-full divide-y divide-gray-200"><thead class="bg-[#00AEC7] text-white"><tr>' +
+            '<th class="px-6 py-4 text-left text-xs font-bold uppercase tracking-wider">№</th>' +
+            '<th class="px-6 py-4 text-left text-xs font-bold uppercase tracking-wider">ФИО / ИИН</th>' +
+            '<th class="px-6 py-4 text-left text-xs font-bold uppercase tracking-wider">Итоговый балл</th>' +
+            '<th class="px-6 py-4 text-center text-xs font-bold uppercase tracking-wider">Статус</th>' +
+          '</tr></thead><tbody class="bg-white divide-y divide-gray-200">' + rows + '</tbody></table>' +
+        '</div></div>' +
+      '</div>';
+  }
+
+  // ===================== ГЛАВНЫЙ РЕНДЕР =====================
+  function render() {
+    let main;
+    if (state.activeTab === 'home') main = homeView();
+    else if (state.activeTab === 'form') main = formView();
+    else if (state.activeTab === 'results') main = resultsView();
+    else if (state.activeTab === 'admin') main = state.isAdminAuthenticated ? adminView() : adminLoginView();
+    else main = homeView();
+
+    const mobileNav = state.isMenuOpen
+      ? '<div class="md:hidden bg-white border-t p-4 space-y-3 shadow-lg">' +
+          navButton('home', 'home', 'Главная', false) +
+          navButton('form', 'file-text', 'Подать заявку', false) +
+          navButton('results', 'users', 'Результаты', false) +
+          '<div class="border-t my-2"></div>' +
+          navButton('admin', 'settings', 'Панель Управления', true) +
+        '</div>'
+      : '';
+
+    const notif = state.notification
+      ? '<div class="fixed top-24 right-4 z-50 bg-green-600 text-white px-6 py-3 rounded-lg shadow-xl flex items-center animate-fade-in-down">' +
+          icon('check-circle', 20) + '<span class="ml-2">' + esc(state.notification) + '</span></div>'
+      : '';
+
+    document.getElementById('app').innerHTML = '' +
+      '<div class="min-h-screen bg-gray-50">' +
+        '<header class="bg-white border-b-4 border-[#00AEC7] shadow-sm sticky top-0 z-40">' +
+          '<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><div class="flex justify-between items-center h-20">' +
+            '<div class="flex items-center space-x-3 cursor-pointer" onclick="setTab(\'home\')">' +
+              '<div class="w-12 h-12 bg-gradient-to-br from-[#00AEC7] to-[#0089a1] rounded-full flex items-center justify-center shadow-lg text-[#FDB913]">' + icon('trophy', 24) + '</div>' +
+              '<div><h1 class="text-xl font-bold text-gray-900 leading-tight">Гранты Акима</h1>' +
+                '<p class="text-sm text-[#00AEC7] font-medium">области Абай</p></div></div>' +
+            '<nav class="hidden md:flex space-x-4">' +
+              navButton('home', 'home', 'Главная', false) +
+              navButton('form', 'file-text', 'Подать заявку', false) +
+              navButton('results', 'users', 'Результаты', false) +
+              '<div class="w-px h-8 bg-gray-300 mx-2 self-center"></div>' +
+              navButton('admin', 'settings', 'Панель Управления', true) +
+            '</nav>' +
+            '<div class="md:hidden"><button onclick="toggleMenu()" class="text-gray-600">' + icon(state.isMenuOpen ? 'x' : 'menu', 28) + '</button></div>' +
+          '</div></div>' + mobileNav +
+        '</header>' +
+        notif +
+        '<main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">' + main + '</main>' +
+        '<footer class="bg-gray-900 text-gray-400 py-8 text-center"><p>© 2026 Акимат области Абай. Единый портал грантов.</p></footer>' +
+      '</div>';
+
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+  }
+
+  // экспортируем обработчики в глобальную область (для inline onclick/onsubmit)
+  window.setTab = setTab;
+  window.toggleMenu = toggleMenu;
+  window.setAdminTab = setAdminTab;
+  window.updateWeight = updateWeight;
+  window.updateGrantCount = updateGrantCount;
+  window.rankAndPublish = rankAndPublish;
+  window.unpublish = unpublish;
+  window.adminLogin = adminLogin;
+  window.adminLogout = adminLogout;
+  window.submitForm = submitForm;
+
+  render();
+  </script>
+</body>
+</html>
