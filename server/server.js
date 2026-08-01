@@ -105,6 +105,13 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Внутренняя ошибка сервера' });
 });
 
-app.listen(config.port, () => {
-  console.log(`Портал грантов запущен на http://localhost:${config.port} (${config.isProd ? 'production' : 'development'})`);
-});
+// Запускаем прослушивание только при прямом вызове (node server/server.js).
+// При require из тестов приложение экспортируется без вызова listen —
+// тест сам поднимает его на эфемерном порту.
+if (require.main === module) {
+  app.listen(config.port, () => {
+    console.log(`Портал грантов запущен на http://localhost:${config.port} (${config.isProd ? 'production' : 'development'})`);
+  });
+}
+
+module.exports = app;

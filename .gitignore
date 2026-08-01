@@ -12,3 +12,9 @@ data/
 
 # Локальные настройки preview
 .claude/launch.json
+
+# Артефакты Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
