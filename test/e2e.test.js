@@ -67,33 +67,75 @@ function generateIins(count, startSeed = 100000000000) {
   }
   return out;
 }
-const IINS = generateIins(60);
+const IINS = generateIins(120);
 let iinCursor = 0;
 const nextIin = () => IINS[iinCursor++];
 
 // Полностью валидная анкета; overrides перекрывают отдельные поля.
+// opGroup/universityCode — из сид-справочника специальностей (B001 → вуз 042).
 function application(overrides = {}) {
   return {
     fullName: 'Иванов Иван Иванович',
     iin: nextIin(),
+    phone: '+7 701 123 4567',
     region: 'Семей',
+    school: 'г. Семей, Гимназия № 5 имени Шакарима',
     totalEnt: 100,
+    entHistory: 18,
+    entReadingLiteracy: 9,
+    entMathLiteracy: 8,
     subject1: 'Математика',
+    subject1Score: 35,
     subject2: 'Физика',
+    subject2Score: 30,
     studyForm: 'полная',
     opGroup: 'B001',
-    universityCode: 'KZ01',
-    creativeExam1: '',
-    creativeExam2: '',
+    universityCode: '042',
+    creativeExam: '',
     grade5Count: 0,
     grade4Count: 0,
     grade3Count: 0,
     gpa: 3,
-    achievementCodes: '',
     quotas: {},
     achievements: {},
     ...overrides
   };
+}
+
+// Полный набор весов (все текущие ключи обязаны присутствовать в PUT /settings).
+function fullWeights(overrides = {}) {
+  return Object.assign(
+    {
+      grade5: 0, grade4: 0, grade3: 0, gpaMultiplier: 0,
+      q1: 0, q3: 0, q5: 0, q7: 0, q8: 0, q9: 0,
+      a1: 0, a2: 0, other: 0
+    },
+    overrides
+  );
+}
+
+// Преобразует объект анкеты в multipart/form-data с приложенным документом ЕНТ.
+function toFormData(appObj, { withDoc = true } = {}) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(appObj)) {
+    if (k === 'quotas' || k === 'achievements') continue;
+    fd.append(k, String(v));
+  }
+  const pdf = (name) => fd.append(name, new Blob([Buffer.from('%PDF-1.4 test')], { type: 'application/pdf' }), 'doc.pdf');
+  for (const [id, val] of Object.entries(appObj.quotas || {})) fd.append('quota_' + id, val ? 'true' : 'false');
+  for (const [id, val] of Object.entries(appObj.achievements || {})) {
+    fd.append('ach_' + id, val ? 'true' : 'false');
+    if (val) pdf('docAch_' + id); // подтверждающий документ для отмеченного достижения
+  }
+  // Документ по творческому экзамену — если указан балл.
+  if (appObj.creativeExam !== '' && Number(appObj.creativeExam) > 0) pdf('docCreative');
+  if (withDoc) pdf('docEnt');
+  return fd;
+}
+
+// Подача анкеты как из браузера (multipart с файлом).
+async function submitApp(client, overrides = {}, opts = {}) {
+  return client.post('/api/public/applications', { form: toFormData(application(overrides), opts) });
 }
 
 // HTTP-клиент с cookie-jar и авто-CSRF (эмулирует браузер). ip → X-Forwarded-For.
@@ -104,7 +146,7 @@ function createClient(ip) {
     return [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
   }
 
-  async function request(method, urlPath, { json, headers = {} } = {}) {
+  async function request(method, urlPath, { json, form, headers = {} } = {}) {
     const h = { ...headers };
     if (ip) h['X-Forwarded-For'] = ip;
     if (jar.size) h['Cookie'] = cookieHeader();
@@ -115,7 +157,10 @@ function createClient(ip) {
     }
 
     let body;
-    if (json !== undefined) {
+    if (form !== undefined) {
+      // multipart/form-data — Content-Type выставит fetch сам (с boundary).
+      body = form;
+    } else if (json !== undefined) {
       h['Content-Type'] = 'application/json';
       body = JSON.stringify(json);
     }
@@ -208,6 +253,9 @@ test('здоровье API и отдача фронтенда', async () => {
   assert.equal(cfg.status, 200);
   assert.ok(Array.isArray(cfg.data.quotas) && cfg.data.quotas.length > 0);
   assert.ok(Array.isArray(cfg.data.achievements) && cfg.data.achievements.length > 0);
+  assert.ok(Array.isArray(cfg.data.universities) && cfg.data.universities.length > 0);
+  assert.ok(Array.isArray(cfg.data.specialties) && cfg.data.specialties.length > 0);
+  assert.ok(Array.isArray(cfg.data.schools) && cfg.data.schools.length > 0);
   assert.equal(cfg.data.resultsPublished, false);
   assert.equal('weights' in cfg.data, false, 'веса не должны раскрываться публично');
 });
@@ -219,9 +267,25 @@ test('здоровье API и отдача фронтенда', async () => {
 test('успешная подача заявки возвращает 201', async () => {
   const c = createClient('10.1.0.1');
   await c.primeCsrf();
-  const res = await c.post('/api/public/applications', { json: application() });
+  const res = await submitApp(c);
   assert.equal(res.status, 201, JSON.stringify(res.data));
   assert.deepEqual(res.data, { ok: true });
+});
+
+test('подача без подтверждающего документа ЕНТ → 400', async () => {
+  const c = createClient('10.1.0.9');
+  await c.primeCsrf();
+  const res = await submitApp(c, {}, { withDoc: false });
+  assert.equal(res.status, 400);
+  assert.ok(res.data.errors && res.data.errors.docEnt, 'ожидалась ошибка docEnt');
+});
+
+test('подача с чужим вузом для специальности → 400', async () => {
+  const c = createClient('10.1.0.10');
+  await c.primeCsrf();
+  const res = await submitApp(c, { universityCode: '999' });
+  assert.equal(res.status, 400);
+  assert.ok(res.data.errors && res.data.errors.universityCode, 'ожидалась ошибка universityCode');
 });
 
 test('подача без CSRF-заголовка отклоняется 403', async () => {
@@ -272,9 +336,9 @@ test('повторная подача с тем же ИИН → 409', async () =
   const c = createClient('10.1.0.6');
   await c.primeCsrf();
   const iin = nextIin();
-  const first = await c.post('/api/public/applications', { json: application({ iin }) });
-  assert.equal(first.status, 201);
-  const second = await c.post('/api/public/applications', { json: application({ iin }) });
+  const first = await submitApp(c, { iin });
+  assert.equal(first.status, 201, JSON.stringify(first.data));
+  const second = await submitApp(c, { iin });
   assert.equal(second.status, 409);
 });
 
@@ -344,15 +408,25 @@ test('расчёт баллов, ранжирование и публикаци�
   db.exec('DELETE FROM applications');
 
   // Фиксируем известные веса (не полагаемся на дефолт БД).
-  const weights = {
+  const weights = fullWeights({
     grade5: 2, grade4: 1, grade3: 0, gpaMultiplier: 10,
-    q1: 5, q2: 5, q3: 5, q4: 5, q5: 5, q6: 5, q7: 5, q8: 5, q9: 5,
-    a1: 10, a2: 10, a3: 10, a4: 10, a5: 10, a6: 10,
-    a7: 10, a8: 10, a9: 10, a10: 10, a11: 10, a12: 10
-  };
+    q1: 5, q3: 5, q5: 5, q7: 5, q8: 5, q9: 5,
+    a1: 10, a2: 10, other: 10
+  });
   const set = await admin.put('/api/admin/settings', { json: { weights, grantCount: 2 } });
   assert.equal(set.status, 200);
-  assert.equal(set.data.grantCount, 2);
+
+  // Все три кандидата — в одной группе (B001 + вуз 042); грантов в группе = 2,
+  // значит побеждают только двое лучших.
+  const sp = await admin.put('/api/admin/specialties', {
+    json: {
+      specialties: [
+        { code: 'B001', name: 'Педагогика и психология', universities: [{ code: '042', grants: 2 }, { code: '007', grants: 15 }] },
+        { code: 'B018', name: 'Творческие специальности', universities: [{ code: '018', grants: 5 }] }
+      ]
+    }
+  });
+  assert.equal(sp.status, 200, JSON.stringify(sp.data));
 
   // Три заявки с заранее посчитанными вручную баллами.
   const applicants = [
@@ -384,7 +458,7 @@ test('расчёт баллов, ранжирование и публикаци�
   for (const a of applicants) {
     const submitter = createClient(`10.3.9.${applicants.indexOf(a) + 1}`);
     await submitter.primeCsrf();
-    const r = await submitter.post('/api/public/applications', { json: a.body });
+    const r = await submitter.post('/api/public/applications', { form: toFormData(a.body) });
     assert.equal(r.status, 201, `подача ${a.name}: ${JSON.stringify(r.data)}`);
   }
 
@@ -417,7 +491,7 @@ test('расчёт баллов, ранжирование и публикаци�
   const results = await createClient('10.3.0.3').get('/api/public/results');
   assert.equal(results.status, 200);
   assert.equal(results.data.published, true);
-  assert.equal(results.data.grantCount, 2);
+  assert.equal(results.data.totalGrants, 22); // 2 (042) + 15 (007) + 5 (018)
   const top = results.data.applicants[0];
   assert.equal(top.fullName, 'Кандидат В');
   assert.equal(top.rank, 1);
@@ -436,12 +510,7 @@ test('расчёт баллов, ранжирование и публикаци�
 test('изменение весов меняет ранжирование', async () => {
   const admin = await loginAs(ADMIN.username, ADMIN.password, '10.3.1.1');
   // Обнуляем всё, кроме gpaMultiplier — порядок должен определяться только GPA.
-  const weights = {
-    grade5: 0, grade4: 0, grade3: 0, gpaMultiplier: 100,
-    q1: 0, q2: 0, q3: 0, q4: 0, q5: 0, q6: 0, q7: 0, q8: 0, q9: 0,
-    a1: 0, a2: 0, a3: 0, a4: 0, a5: 0, a6: 0,
-    a7: 0, a8: 0, a9: 0, a10: 0, a11: 0, a12: 0
-  };
+  const weights = fullWeights({ gpaMultiplier: 100 });
   const set = await admin.put('/api/admin/settings', { json: { weights, grantCount: 1 } });
   assert.equal(set.status, 200);
 
@@ -499,7 +568,7 @@ test('лимит подачи заявок: >10 с одного IP → 429', asy
   await c.primeCsrf();
   let got429 = false;
   for (let i = 0; i < 12; i++) {
-    const res = await c.post('/api/public/applications', { json: application() });
+    const res = await submitApp(c);
     if (res.status === 429) { got429 = true; break; }
   }
   assert.ok(got429, 'ожидался 429 после превышения лимита подачи');

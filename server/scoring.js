@@ -17,7 +17,12 @@ const n = (v) => {
  */
 function computeScore(app, weights) {
   const w = weights || {};
-  let score = n(app.total_ent) + n(app.creative_exam1) + n(app.creative_exam2);
+  // Балл ЕНТ + балл творческого экзамена (баллы по отдельным предметам ЕНТ
+  // хранятся для проверки и в итоговый балл повторно не входят).
+  const creative = app.creative_exam != null
+    ? n(app.creative_exam)
+    : n(app.creative_exam1) + n(app.creative_exam2);
+  let score = n(app.total_ent) + creative;
 
   score += n(app.grade5_count) * n(w.grade5);
   score += n(app.grade4_count) * n(w.grade4);

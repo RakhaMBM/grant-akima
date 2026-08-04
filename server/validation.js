@@ -70,12 +70,30 @@ function validateApplication(body) {
   const region = cleanStr(b.region, 200);
   if (region.length < 2) errors.region = 'Укажите населённый пункт / регион';
 
+  // Контактный телефон (обязательно). Нормализуем к цифрам (+ ведущий плюс).
+  const phoneRaw = cleanStr(b.phone, 30);
+  const phoneDigits = phoneRaw.replace(/[^\d]/g, '');
+  if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+    errors.phone = 'Укажите корректный номер телефона';
+  }
+
+  // Школа окончания (обязательно).
+  const school = cleanStr(b.school, 300);
+  if (school.length < 2) errors.school = 'Выберите школу окончания';
+
   if (!isNum(b.totalEnt, 0, 140)) errors.totalEnt = 'Баллы ЕНТ: число от 0 до 140';
+
+  // Баллы обязательных предметов ЕНТ.
+  if (!isNum(b.entHistory, 0, 50)) errors.entHistory = 'Балл: число 0–50';
+  if (!isNum(b.entReadingLiteracy, 0, 50)) errors.entReadingLiteracy = 'Балл: число 0–50';
+  if (!isNum(b.entMathLiteracy, 0, 50)) errors.entMathLiteracy = 'Балл: число 0–50';
 
   const subject1 = cleanStr(b.subject1, 100);
   if (subject1.length < 1) errors.subject1 = 'Укажите 1 профильный предмет';
   const subject2 = cleanStr(b.subject2, 100);
   if (subject2.length < 1) errors.subject2 = 'Укажите 2 профильный предмет';
+  if (!isNum(b.subject1Score, 0, 50)) errors.subject1Score = 'Балл 1 профильного: 0–50';
+  if (!isNum(b.subject2Score, 0, 50)) errors.subject2Score = 'Балл 2 профильного: 0–50';
 
   const studyForm = cleanStr(b.studyForm, 20);
   if (!['полная', 'сокращенная'].includes(studyForm)) {
@@ -83,22 +101,21 @@ function validateApplication(body) {
   }
 
   const opGroup = cleanStr(b.opGroup, 50);
-  if (opGroup.length < 1) errors.opGroup = 'Укажите группу образовательных программ';
+  if (opGroup.length < 1) errors.opGroup = 'Выберите специальность';
   const universityCode = cleanStr(b.universityCode, 50);
-  if (universityCode.length < 1) errors.universityCode = 'Укажите код университета';
+  if (universityCode.length < 1) errors.universityCode = 'Выберите университет';
 
   // Творческий экзамен — необязательно (по умолчанию 0).
-  const creativeExam1 = b.creativeExam1 === '' || b.creativeExam1 == null ? 0 : Number(b.creativeExam1);
-  if (!isNum(creativeExam1, 0, 100)) errors.creativeExam1 = 'Балл творческого экзамена: 0–100';
-  const creativeExam2 = b.creativeExam2 === '' || b.creativeExam2 == null ? 0 : Number(b.creativeExam2);
-  if (!isNum(creativeExam2, 0, 100)) errors.creativeExam2 = 'Балл творческого экзамена: 0–100';
+  const hasCreative = !(b.creativeExam === '' || b.creativeExam == null);
+  const creativeExam = hasCreative ? Number(b.creativeExam) : 0;
+  if (!isNum(creativeExam, 0, 100)) errors.creativeExam = 'Балл творческого экзамена: 0–100';
 
   if (!isInt(b.grade5Count, 0, 100)) errors.grade5Count = "Количество оценок '5': целое 0–100";
   if (!isInt(b.grade4Count, 0, 100)) errors.grade4Count = "Количество оценок '4': целое 0–100";
   if (!isInt(b.grade3Count, 0, 100)) errors.grade3Count = "Количество оценок '3': целое 0–100";
   if (!isNum(b.gpa, 0, 5)) errors.gpa = 'Средний балл аттестата: число 0–5';
 
-  const achievementCodes = cleanStr(b.achievementCodes, 200);
+  const achievementCodes = cleanStr(b.achievementCodes, 300);
 
   // Квоты/достижения — только известные id, только булевы значения.
   const quotas = {};
@@ -120,14 +137,20 @@ function validateApplication(body) {
       full_name: fullName,
       iin,
       region,
+      phone: phoneRaw,
+      school,
       total_ent: Number(b.totalEnt),
+      ent_history: Number(b.entHistory),
+      ent_reading_literacy: Number(b.entReadingLiteracy),
+      ent_math_literacy: Number(b.entMathLiteracy),
       subject1,
       subject2,
+      subject1_score: Number(b.subject1Score),
+      subject2_score: Number(b.subject2Score),
       study_form: studyForm,
       op_group: opGroup,
       university_code: universityCode,
-      creative_exam1: creativeExam1,
-      creative_exam2: creativeExam2,
+      creative_exam: creativeExam,
       grade5_count: Number(b.grade5Count),
       grade4_count: Number(b.grade4Count),
       grade3_count: Number(b.grade3Count),
@@ -137,6 +160,22 @@ function validateApplication(body) {
       achievements
     }
   };
+}
+
+// Проверяет, что специальность и вуз существуют в справочнике и связаны.
+// Возвращает объект ошибок (пустой — если всё в порядке).
+function validateSpecialtyUniversity(opGroup, universityCode, specialties) {
+  const errors = {};
+  const sp = (specialties || []).find((s) => String(s.code) === String(opGroup));
+  if (!sp) {
+    errors.opGroup = 'Такой специальности нет в списке';
+    return errors;
+  }
+  const uni = (sp.universities || []).find((u) => String(u.code) === String(universityCode));
+  if (!uni) {
+    errors.universityCode = 'Этот вуз недоступен для выбранной специальности';
+  }
+  return errors;
 }
 
 // ---------- Валидация настроек отбора ----------
@@ -190,11 +229,83 @@ function validateAdminInput(body) {
   return { ok, errors, value: ok ? { username, password, role } : null };
 }
 
+// ---------- Валидация справочников (правит администратор) ----------
+
+const CODE_RE = /^[A-Za-zА-Яа-я0-9\-]{1,20}$/;
+
+function validateUniversities(input) {
+  if (!Array.isArray(input)) return { ok: false, error: 'Ожидался список вузов', value: null };
+  const out = [];
+  const seen = new Set();
+  for (const u of input) {
+    const code = cleanStr(u && u.code, 20);
+    const name = cleanStr(u && u.name, 300);
+    const short = cleanStr(u && u.short, 120);
+    if (!CODE_RE.test(code)) return { ok: false, error: 'Некорректный код вуза: ' + code, value: null };
+    if (name.length < 2) return { ok: false, error: 'Укажите название вуза (код ' + code + ')', value: null };
+    if (seen.has(code)) return { ok: false, error: 'Повторяющийся код вуза: ' + code, value: null };
+    seen.add(code);
+    out.push({ code, short: short || name, name });
+  }
+  return { ok: true, error: null, value: out };
+}
+
+function validateSpecialties(input, universities) {
+  if (!Array.isArray(input)) return { ok: false, error: 'Ожидался список специальностей', value: null };
+  const uniCodes = new Set((universities || []).map((u) => String(u.code)));
+  const out = [];
+  const seen = new Set();
+  for (const s of input) {
+    const code = cleanStr(s && s.code, 20);
+    const name = cleanStr(s && s.name, 200);
+    if (!CODE_RE.test(code)) return { ok: false, error: 'Некорректный код специальности: ' + code, value: null };
+    if (name.length < 2) return { ok: false, error: 'Укажите название специальности (код ' + code + ')', value: null };
+    if (seen.has(code)) return { ok: false, error: 'Повторяющийся код специальности: ' + code, value: null };
+    seen.add(code);
+
+    const list = Array.isArray(s.universities) ? s.universities : [];
+    if (!list.length) return { ok: false, error: 'У специальности «' + name + '» нет вузов', value: null };
+    const unis = [];
+    const seenUni = new Set();
+    for (const u of list) {
+      const ucode = cleanStr(u && u.code, 20);
+      if (!uniCodes.has(ucode)) return { ok: false, error: 'Вуз ' + ucode + ' не найден в справочнике', value: null };
+      if (seenUni.has(ucode)) return { ok: false, error: 'Вуз ' + ucode + ' указан дважды в специальности «' + name + '»', value: null };
+      seenUni.add(ucode);
+      const grants = Number(u && u.grants);
+      if (!Number.isInteger(grants) || grants < 0 || grants > 100000) {
+        return { ok: false, error: 'Количество грантов для вуза ' + ucode + ': целое 0–100000', value: null };
+      }
+      unis.push({ code: ucode, grants });
+    }
+    out.push({ code, name, universities: unis });
+  }
+  return { ok: true, error: null, value: out };
+}
+
+function validateSchools(input) {
+  if (!Array.isArray(input)) return { ok: false, error: 'Ожидался список школ', value: null };
+  const out = [];
+  const seen = new Set();
+  for (const s of input) {
+    const name = cleanStr(s, 300);
+    if (name.length < 2) continue; // пустые пропускаем
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  return { ok: true, error: null, value: out };
+}
+
 module.exports = {
   validateIIN,
   validateApplication,
+  validateSpecialtyUniversity,
   validateWeights,
   validateGrantCount,
   validateAdminInput,
+  validateUniversities,
+  validateSpecialties,
+  validateSchools,
   BASE_WEIGHT_KEYS
 };

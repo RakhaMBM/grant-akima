@@ -88,19 +88,31 @@ sudo ufw enable
 
 ```bash
 cd /opt/grant-akima
+sudo -u grant cp -a data ~/grants-data-$(date +%F-%H%M)   # бэкап БД + документов
 sudo -u grant git pull
 sudo -u grant npm install --omit=dev
 sudo -u grant npm run build:css   # если менялись стили
 sudo systemctl restart grant-akima
 ```
+Схема БД мигрирует автоматически при старте (добавляет недостающие колонки).
 
-## Бэкап базы
+> Крупное обновление от 2026-08 (новая анкета, загрузка документов, справочники,
+> новый лимит nginx `client_max_body_size 30m`, зависимость `multer`) выполняется по
+> пошаговому ранбуку: **`deploy/UPDATE-anketa-2026-08.md`**. Обязательно подними лимит
+> тела запроса в установленном конфиге nginx — иначе загрузка файлов вернёт 413.
+
+## Бэкап базы и документов
+
+Подтверждающие документы лежат в `data/uploads`, поэтому бэкапить нужно **всю папку
+`data/`**, а не только файл БД:
 
 ```bash
-sudo -u grant cp /opt/grant-akima/data/grants.db ~/grants-$(date +%F).db
+sudo systemctl stop grant-akima
+sudo -u grant cp -a /opt/grant-akima/data ~/grants-data-$(date +%F).bak
+sudo systemctl start grant-akima
 ```
-Для согласованной копии при активной записи используйте:
-`sqlite3 data/grants.db ".backup '/path/backup.db'"`.
+Для копии БД без остановки сервиса: `sqlite3 data/grants.db ".backup '/path/backup.db'"`
+(документы из `data/uploads` копируйте отдельно, например `cp -a`).
 
 ## Логи
 

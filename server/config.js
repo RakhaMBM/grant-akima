@@ -21,10 +21,17 @@ const dbPath = process.env.DB_PATH
   ? path.resolve(process.cwd(), process.env.DB_PATH)
   : path.join(__dirname, '..', 'data', 'grants.db');
 
+// Папка для подтверждающих документов. По умолчанию рядом с БД, внутри data/
+// (эта папка в .gitignore и не попадает в репозиторий).
+const uploadDir = process.env.UPLOAD_DIR
+  ? path.resolve(process.cwd(), process.env.UPLOAD_DIR)
+  : path.join(path.dirname(dbPath), 'uploads');
+
 module.exports = {
   isProd,
   port: parseInt(process.env.PORT || '3000', 10),
   sessionSecret,
   dbPath,
+  uploadDir,
   trustProxy: process.env.TRUST_PROXY === '1'
 };

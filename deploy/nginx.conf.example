@@ -8,8 +8,9 @@ server {
     listen [::]:80;
     server_name example.com www.example.com;
 
-    # Ограничение размера тела запроса (анкета небольшая)
-    client_max_body_size 128k;
+    # Ограничение размера тела запроса. Анкета включает подтверждающие документы
+    # (до 5 МБ на файл, несколько файлов), поэтому лимит поднят до 30 МБ.
+    client_max_body_size 30m;
 
     location / {
         proxy_pass http://127.0.0.1:3000;

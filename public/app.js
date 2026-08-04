@@ -10,14 +10,15 @@
 const S = {
   activeTab: 'home',
   menuOpen: false,
-  config: null,            // { quotas, achievements, resultsPublished }
+  config: null,            // { quotas, achievements, entSubjects, universities, specialties, schools, resultsPublished }
   notification: '',
   results: { loading: false, data: null, error: '' },
   admin: { me: null, checked: false },
   adminTab: 'settings',
-  settings: null,          // { weights, grantCount, isRanked }
-  applications: null,      // { count, grantCount, applicants }
-  admins: null             // [ { id, username, role, created_at } ]
+  settings: null,          // { weights, grantCount, isRanked, universities, specialties, schools }
+  applications: null,      // { count, totalGrants, applicants }
+  admins: null,            // [ { id, username, role, created_at } ]
+  refs: null               // рабочая копия справочников для редактирования
 };
 
 const BASE_GRADES = [
@@ -65,6 +66,23 @@ async function api(method, url, body) {
   const res = await fetch(url, opts);
   let data = null;
   try { data = await res.json(); } catch (e) { /* пустой ответ */ }
+  if (!res.ok) {
+    const err = new Error((data && data.error) || ('Ошибка ' + res.status));
+    err.status = res.status;
+    err.data = data || {};
+    throw err;
+  }
+  return data;
+}
+
+// Отправка multipart-формы (с файлами).
+async function apiForm(url, formData) {
+  const headers = {};
+  const token = getCookie('csrfToken');
+  if (token) headers['X-CSRF-Token'] = token;
+  const res = await fetch(url, { method: 'POST', credentials: 'same-origin', headers, body: formData });
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* пусто */ }
   if (!res.ok) {
     const err = new Error((data && data.error) || ('Ошибка ' + res.status));
     err.status = res.status;
@@ -170,11 +188,44 @@ function field(label, name, type, required, placeholder, step) {
     '<p data-err="' + name + '" class="text-red-500 text-xs mt-1"></p></div>';
 }
 
+function selectField(label, name, optionsHtml, required, extraAttr) {
+  return '<div class="flex flex-col">' +
+    '<label class="text-sm font-medium text-gray-700 mb-2">' + esc(label) +
+      (required ? ' <span class="text-red-500">*</span>' : '') + '</label>' +
+    '<select name="' + name + '"' + (required ? ' required' : '') + (extraAttr || '') +
+      ' class="px-4 py-3 rounded-lg border border-gray-300 focus:ring-2 focus:ring-[#00AEC7] outline-none bg-gray-50 focus:bg-white">' + optionsHtml + '</select>' +
+    '<p data-err="' + name + '" class="text-red-500 text-xs mt-1"></p></div>';
+}
+
+// Поле загрузки подтверждающего документа.
+function fileField(label, name, required, hint) {
+  return '<div class="flex flex-col">' +
+    '<label class="text-sm font-medium text-gray-700 mb-2">' + esc(label) +
+      (required ? ' <span class="text-red-500">*</span>' : '') + '</label>' +
+    '<input type="file" name="' + name + '" accept=".pdf,.jpg,.jpeg,.png"' +
+      ' class="text-sm text-gray-600 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-blue-50 file:text-[#00AEC7] file:font-medium hover:file:bg-blue-100 cursor-pointer" />' +
+    (hint ? '<p class="text-xs text-gray-400 mt-1">' + esc(hint) + '</p>' : '') +
+    '<p data-err="' + name + '" class="text-red-500 text-xs mt-1"></p></div>';
+}
+
 function section(title, inner) {
   return '<div class="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
     '<h3 class="text-xl font-bold text-gray-900 mb-6 border-b pb-4 flex items-center">' +
       '<span class="w-2 h-6 bg-[#00AEC7] rounded-full mr-3"></span>' + title + '</h3>' +
     '<div class="grid grid-cols-1 md:grid-cols-2 gap-6">' + inner + '</div></div>';
+}
+
+function schoolOptions() {
+  const list = (S.config && S.config.schools) || [];
+  return '<option value="">— выберите школу —</option>' +
+    list.map(s => '<option value="' + esc(s) + '">' + esc(s) + '</option>').join('') +
+    '<option value="__other__">Другое (указать вручную)</option>';
+}
+
+function specialtyOptions() {
+  const list = (S.config && S.config.specialties) || [];
+  return '<option value="">— выберите специальность —</option>' +
+    list.map(s => '<option value="' + esc(s.code) + '">' + esc(s.code) + ' — ' + esc(s.name) + '</option>').join('');
 }
 
 function formView() {
@@ -185,44 +236,67 @@ function formView() {
       '<div class="flex items-center h-5"><input type="checkbox" name="quota_' + q.id + '" class="w-5 h-5 text-[#00AEC7] border-gray-300 rounded focus:ring-[#00AEC7]" /></div>' +
       '<div class="ml-3 text-sm"><span class="text-gray-700 group-hover:text-gray-900 transition-colors">' + esc(q.label) + '</span></div></label>').join('');
 
+  // Достижения: чекбокс + загрузка подтверждающего документа для каждого пункта.
   const achHtml = S.config.achievements.map(a =>
-    '<label class="flex items-start cursor-pointer group">' +
-      '<div class="flex items-center h-5"><input type="checkbox" name="ach_' + a.id + '" class="w-5 h-5 text-[#FDB913] border-gray-300 rounded focus:ring-[#FDB913]" /></div>' +
-      '<div class="ml-3 text-sm"><span class="text-gray-700 group-hover:text-gray-900 transition-colors">' + esc(a.label) + '</span></div></label>').join('');
+    '<div class="border border-gray-200 rounded-xl p-4">' +
+      '<label class="flex items-start cursor-pointer group mb-3">' +
+        '<div class="flex items-center h-5"><input type="checkbox" name="ach_' + a.id + '" class="w-5 h-5 text-[#FDB913] border-gray-300 rounded focus:ring-[#FDB913]" /></div>' +
+        '<div class="ml-3 text-sm font-medium"><span class="text-gray-800">' + esc(a.label) + '</span></div></label>' +
+      fileField('Подтверждающий документ', 'docAch_' + a.id, false, 'Прикрепите, если отметили пункт') +
+    '</div>').join('');
+
+  const entSubjectFields = (S.config.entSubjects || []).map(s =>
+    field(s.label + ' (балл)', s.id, 'number', true, '')).join('');
 
   return '<div class="max-w-4xl mx-auto animate-fade-in">' +
     '<div class="mb-8 text-center"><h2 class="text-3xl font-bold text-gray-900 mb-3">Анкета претендента</h2>' +
       '<p class="text-gray-600">Пожалуйста, внимательно заполните все поля. Достоверность данных проверяется.</p></div>' +
     '<form id="application-form" data-form="application" novalidate>' +
       '<div id="form-banner" class="hidden mb-6 p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm"></div>' +
+
       section('Личные данные',
         field('ФИО', 'fullName', 'text', true, 'Иванов Иван Иванович') +
         field('ИИН', 'iin', 'text', true, '012345678901') +
-        field('Населенный пункт / Регион', 'region', 'text', true, 'г. Семей')) +
+        field('Контактный телефон', 'phone', 'tel', true, '+7 (700) 000-00-00') +
+        field('Населенный пункт / Регион', 'region', 'text', true, 'г. Семей') +
+        selectField('Школа окончания', 'school', schoolOptions(), true) +
+        '<div class="flex flex-col hidden" data-other-school>' +
+          '<label class="text-sm font-medium text-gray-700 mb-2">Укажите школу вручную <span class="text-red-500">*</span></label>' +
+          '<input type="text" name="schoolOther" placeholder="Название школы" class="px-4 py-3 rounded-lg border border-gray-300 focus:ring-2 focus:ring-[#00AEC7] outline-none bg-gray-50 focus:bg-white" /></div>') +
+
       section('Сведения об образовании и ЕНТ',
         '<div class="md:col-span-2">' + field('Количество баллов ЕНТ, КТ (всего)', 'totalEnt', 'number', true, '') + '</div>' +
+        '<div class="md:col-span-2"><p class="text-sm font-semibold text-gray-600 mb-1">Баллы по обязательным предметам ЕНТ</p></div>' +
+        entSubjectFields +
+        '<div class="md:col-span-2"><p class="text-sm font-semibold text-gray-600 mb-1 mt-2">Профильные предметы (на выбор)</p></div>' +
         field('1 профильный предмет', 'subject1', 'text', true, '') +
+        field('Балл 1 профильного предмета', 'subject1Score', 'number', true, '') +
         field('2 профильный предмет', 'subject2', 'text', true, '') +
+        field('Балл 2 профильного предмета', 'subject2Score', 'number', true, '') +
+        '<div class="md:col-span-2">' + fileField('Подтверждающий документ (баллы ЕНТ)', 'docEnt', true, 'Скан/фото сертификата ЕНТ (PDF, JPG, PNG до 5 МБ)') + '</div>' +
+        field('Балл творческого экзамена', 'creativeExam', 'number', false, 'Оставьте пустым, если не сдавали') +
+        fileField('Подтверждающий документ (творческий экзамен)', 'docCreative', false, 'Обязателен, если указан балл творческого экзамена') +
         '<div class="flex flex-col"><label class="text-sm font-medium text-gray-700 mb-2">Форма обучения</label>' +
           '<select name="studyForm" class="px-4 py-3 rounded-lg border border-gray-300 focus:ring-2 focus:ring-[#00AEC7] outline-none bg-gray-50 focus:bg-white">' +
             '<option value="полная">Полная</option><option value="сокращенная">Сокращенная</option></select>' +
           '<p data-err="studyForm" class="text-red-500 text-xs mt-1"></p></div>' +
-        field('Группа образовательных программ', 'opGroup', 'text', true, 'В059') +
-        field('Код университета', 'universityCode', 'text', true, '055') +
-        field('1 балл творческого экзамена', 'creativeExam1', 'number', false, 'Оставьте пустым, если нет') +
-        field('2 балл творческого экзамена', 'creativeExam2', 'number', false, 'Оставьте пустым, если нет')) +
+        selectField('Специальность (группа ОП)', 'opGroup', specialtyOptions(), true) +
+        selectField('Университет', 'universityCode', '<option value="">— сначала выберите специальность —</option>', true)) +
+
       section('Оценки в аттестате',
         field("Количество оценок «5»", 'grade5Count', 'number', true, '') +
         field("Количество оценок «4»", 'grade4Count', 'number', true, '') +
         field("Количество оценок «3»", 'grade3Count', 'number', true, '') +
         field('Средний балл аттестата', 'gpa', 'number', true, 'Например: 4.8', '0.01')) +
+
+      '<div class="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
+        '<h3 class="text-xl font-bold text-gray-900 mb-6 border-b pb-4">Достижения</h3>' +
+        '<div class="grid grid-cols-1 md:grid-cols-2 gap-4">' + achHtml + '</div></div>' +
+
       '<div class="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
         '<h3 class="text-xl font-bold text-gray-900 mb-6 border-b pb-4">Квоты</h3>' +
         '<div class="space-y-4">' + quotasHtml + '</div></div>' +
-      '<div class="bg-white p-6 sm:p-8 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
-        '<h3 class="text-xl font-bold text-gray-900 mb-6 border-b pb-4">Преимущественное право (Достижения)</h3>' +
-        '<div class="mb-6">' + field('Код предметов олимпиады, секции научных соревнований, конкурсов', 'achievementCodes', 'text', false, 'Укажите коды, если применимо') + '</div>' +
-        '<div class="space-y-4">' + achHtml + '</div></div>' +
+
       '<div class="flex justify-end pt-4 pb-12">' +
         '<button type="submit" class="flex items-center px-8 py-4 bg-[#00AEC7] hover:bg-[#0096ab] text-white text-lg font-bold rounded-xl shadow-lg transition-all transform hover:-translate-y-1">' +
           icon('save', 'w-5 h-5 mr-2') + 'Отправить заявку</button></div>' +
@@ -241,17 +315,27 @@ function resultsView() {
       '<p class="text-gray-500 max-w-md">Комиссия еще проводит проверку и ранжирование списков. Пожалуйста, зайдите позже.</p></div>';
   }
 
-  let rows;
+  let body;
   if (!data.applicants.length) {
-    rows = '<tr><td colspan="4" class="px-6 py-12 text-center text-gray-500">Список кандидатов пуст</td></tr>';
+    body = '<tr><td colspan="5" class="px-6 py-12 text-center text-gray-500">Список кандидатов пуст</td></tr>';
   } else {
-    rows = data.applicants.map(app => {
+    let lastGroup = null;
+    body = data.applicants.map(app => {
+      const groupKey = app.specialtyCode + '|' + app.universityCode;
+      let head = '';
+      if (groupKey !== lastGroup) {
+        lastGroup = groupKey;
+        head = '<tr class="bg-[#00AEC7]/10"><td colspan="5" class="px-6 py-3 font-bold text-[#0089a1]">' +
+          esc(app.specialtyName) + ' · ' + esc(app.universityName) +
+          ' <span class="text-sm font-medium text-gray-500">(грантов: ' + app.grantsInGroup + ')</span></td></tr>';
+      }
       const status = app.isWinner
         ? '<span class="inline-flex items-center px-4 py-1.5 rounded-full text-sm font-bold bg-green-100 text-green-800 border border-green-200">' + icon('trophy', 'w-4 h-4 mr-1.5') + 'Обладатель гранта</span>'
         : '<span class="inline-flex px-4 py-1.5 rounded-full text-sm font-medium bg-gray-100 text-gray-600 border border-gray-200">Резерв</span>';
-      return '<tr class="' + (app.isWinner ? 'bg-green-50 hover:bg-green-100' : 'hover:bg-gray-50') + '">' +
+      return head + '<tr class="' + (app.isWinner ? 'bg-green-50 hover:bg-green-100' : 'hover:bg-gray-50') + '">' +
         '<td class="px-6 py-4 whitespace-nowrap font-medium text-gray-500">' + app.rank + '</td>' +
         '<td class="px-6 py-4"><div class="font-bold text-gray-900">' + esc(app.fullName) + '</div><div class="text-xs text-gray-500">' + esc(app.iinMasked) + '</div></td>' +
+        '<td class="px-6 py-4"><div class="text-xs text-gray-600">' + esc(app.specialtyName) + '</div><div class="text-xs text-gray-400">' + esc(app.universityName) + '</div></td>' +
         '<td class="px-6 py-4 whitespace-nowrap"><span class="font-bold text-lg text-gray-800">' + app.score.toFixed(1) + '</span></td>' +
         '<td class="px-6 py-4 whitespace-nowrap text-center">' + status + '</td></tr>';
     }).join('');
@@ -259,14 +343,15 @@ function resultsView() {
 
   return '<div class="animate-fade-in max-w-6xl mx-auto">' +
     '<div class="mb-8 text-center"><h2 class="text-3xl font-bold text-gray-900 mb-3">Официальные результаты отбора</h2>' +
-      '<p class="text-gray-600">Список обладателей гранта Акима области Абай</p></div>' +
+      '<p class="text-gray-600">Ранжирование по специальностям и вузам. Всего грантов: ' + (data.totalGrants || 0) + '</p></div>' +
     '<div class="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden"><div class="overflow-x-auto">' +
       '<table class="min-w-full divide-y divide-gray-200"><thead class="bg-[#00AEC7] text-white"><tr>' +
         '<th class="px-6 py-4 text-left text-xs font-bold uppercase tracking-wider">№</th>' +
         '<th class="px-6 py-4 text-left text-xs font-bold uppercase tracking-wider">ФИО / ИИН</th>' +
+        '<th class="px-6 py-4 text-left text-xs font-bold uppercase tracking-wider">Специальность / Вуз</th>' +
         '<th class="px-6 py-4 text-left text-xs font-bold uppercase tracking-wider">Итоговый балл</th>' +
         '<th class="px-6 py-4 text-center text-xs font-bold uppercase tracking-wider">Статус</th>' +
-      '</tr></thead><tbody class="bg-white divide-y divide-gray-200">' + rows + '</tbody></table>' +
+      '</tr></thead><tbody class="bg-white divide-y divide-gray-200">' + body + '</tbody></table>' +
     '</div></div></div>';
 }
 
@@ -283,6 +368,186 @@ function loginView() {
           '<input name="password" type="password" autocomplete="current-password" required class="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-[#00AEC7] outline-none transition-all" /></div>' +
         '<p id="login-error" class="text-red-500 text-sm"></p>' +
         '<button type="submit" class="w-full flex justify-center items-center px-6 py-3 bg-[#00AEC7] hover:bg-[#0096ab] text-white font-bold rounded-xl shadow-md transition-all">Войти</button>' +
+      '</form></div></div>';
+}
+
+// ---------- Админ: настройки отбора ----------
+function settingsContent(isFull, s, ro) {
+  const baseRows = BASE_GRADES.map(item =>
+    '<div class="flex items-center justify-between"><span class="text-sm text-gray-700">' + item.l + '</span>' +
+      '<input type="number" data-weight="' + item.id + '" value="' + (s.weights[item.id] != null ? s.weights[item.id] : 0) + '"' + ro + ' class="w-20 px-2 py-1 border border-gray-300 rounded text-center outline-none focus:border-[#00AEC7] disabled:bg-gray-100" /></div>').join('');
+
+  const wInput = (id, value) =>
+    '<input type="number" data-weight="' + id + '" value="' + (value != null ? value : 0) + '"' + ro + ' class="w-full px-3 py-1 border border-gray-300 rounded outline-none focus:border-[#00AEC7] text-sm font-medium disabled:bg-gray-100" />';
+
+  const quotaRows = (S.config ? S.config.quotas : []).map(q =>
+    '<div class="flex flex-col border-b border-gray-100 pb-2"><span class="text-xs text-gray-500 mb-1 leading-tight">' + esc(q.label) + '</span>' + wInput(q.id, s.weights[q.id]) + '</div>').join('');
+  const achRows = (S.config ? S.config.achievements : []).map(a =>
+    '<div class="flex flex-col border-b border-gray-100 pb-2"><span class="text-xs text-gray-500 mb-1 leading-tight">' + esc(a.label) + '</span>' + wInput(a.id, s.weights[a.id]) + '</div>').join('');
+
+  return '<div class="grid grid-cols-1 lg:grid-cols-3 gap-8">' +
+    '<div class="lg:col-span-1 space-y-8">' +
+      '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
+        '<h3 class="text-lg font-bold text-gray-900 mb-2 flex items-center text-[#00AEC7]">' + icon('shield-alert', 'w-5 h-5') + '<span class="ml-2 text-gray-900">Количество грантов</span></h3>' +
+        '<p class="text-sm text-gray-500">Количество грантов задаётся отдельно для каждого вуза внутри специальности во вкладке «Справочники». Обладатели определяются ранжированием внутри пары «специальность + вуз».</p></div>' +
+      '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
+        '<h3 class="text-lg font-bold text-gray-900 mb-4">Ценность оценок (баллы)</h3><div class="space-y-4">' + baseRows + '</div></div>' +
+    '</div>' +
+    '<div class="lg:col-span-2 bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
+      '<h3 class="text-lg font-bold text-gray-900 mb-6">Стоимость критериев (доп. баллы к ЕНТ)</h3>' +
+      '<div class="mb-8"><h4 class="font-semibold text-gray-700 bg-gray-50 py-2 px-4 rounded mb-4">Социальные квоты</h4>' +
+        '<div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 px-4">' + quotaRows + '</div></div>' +
+      '<div><h4 class="font-semibold text-gray-700 bg-gray-50 py-2 px-4 rounded mb-4">Достижения</h4>' +
+        '<div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 px-4">' + achRows + '</div></div>' +
+    '</div></div>' +
+    (isFull ? '' : '<p class="text-sm text-gray-400 mt-4">Режим наблюдателя: изменение настроек недоступно.</p>');
+}
+
+// ---------- Админ: справочники (вузы, специальности, школы) ----------
+function refsContent(isFull) {
+  if (!isFull) return '<p class="text-gray-500">Режим наблюдателя: редактирование справочников недоступно.</p>';
+  if (!S.refs) S.refs = cloneRefs(S.settings);
+  const r = S.refs;
+
+  // --- Университеты ---
+  const uniRows = r.universities.map((u, i) =>
+    '<div class="grid grid-cols-12 gap-2 items-start mb-2">' +
+      '<input data-uni-idx="' + i + '" data-uni-field="code" value="' + esc(u.code) + '" placeholder="Код" class="col-span-2 px-2 py-2 border border-gray-300 rounded text-sm outline-none focus:border-[#00AEC7]" />' +
+      '<input data-uni-idx="' + i + '" data-uni-field="short" value="' + esc(u.short || '') + '" placeholder="Сокр. название" class="col-span-3 px-2 py-2 border border-gray-300 rounded text-sm outline-none focus:border-[#00AEC7]" />' +
+      '<input data-uni-idx="' + i + '" data-uni-field="name" value="' + esc(u.name || '') + '" placeholder="Полное название" class="col-span-6 px-2 py-2 border border-gray-300 rounded text-sm outline-none focus:border-[#00AEC7]" />' +
+      '<button data-action="ref-uni-del" data-idx="' + i + '" class="col-span-1 text-red-600 hover:text-red-800 py-2" title="Удалить">' + icon('trash-2', 'w-4 h-4') + '</button>' +
+    '</div>').join('');
+
+  const uniCard = '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
+    '<div class="flex items-center justify-between mb-4"><h3 class="text-lg font-bold text-gray-900">Университеты</h3>' +
+      '<div class="flex gap-2">' +
+        '<button data-action="ref-uni-add" class="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg font-medium">+ Вуз</button>' +
+        '<button data-action="ref-uni-save" class="px-3 py-1.5 text-sm bg-[#00AEC7] hover:bg-[#0096ab] text-white rounded-lg font-medium">Сохранить</button>' +
+      '</div></div>' +
+    '<div class="text-xs text-gray-400 grid grid-cols-12 gap-2 mb-1 px-1"><span class="col-span-2">Код</span><span class="col-span-3">Сокращённо</span><span class="col-span-6">Полное название</span><span class="col-span-1"></span></div>' +
+    (uniRows || '<p class="text-sm text-gray-400">Нет вузов</p>') + '</div>';
+
+  // --- Специальности ---
+  const uniOptionsFor = (selected) => r.universities.map(u =>
+    '<option value="' + esc(u.code) + '"' + (String(u.code) === String(selected) ? ' selected' : '') + '>' + esc(u.code) + ' — ' + esc(u.short || u.name) + '</option>').join('');
+
+  const spCards = r.specialties.map((sp, si) => {
+    const uniList = (sp.universities || []).map((u, ui) =>
+      '<div class="flex gap-2 items-center mb-2">' +
+        '<select data-sp-idx="' + si + '" data-sp-uni-idx="' + ui + '" data-sp-field="code" class="flex-1 px-2 py-2 border border-gray-300 rounded text-sm outline-none focus:border-[#00AEC7]">' + uniOptionsFor(u.code) + '</select>' +
+        '<input data-sp-idx="' + si + '" data-sp-uni-idx="' + ui + '" data-sp-field="grants" type="number" min="0" value="' + (u.grants != null ? u.grants : 0) + '" title="Грантов" class="w-24 px-2 py-2 border border-gray-300 rounded text-sm outline-none focus:border-[#00AEC7]" />' +
+        '<button data-action="ref-sp-uni-del" data-sp="' + si + '" data-idx="' + ui + '" class="text-red-600 hover:text-red-800" title="Убрать вуз">' + icon('x', 'w-4 h-4') + '</button>' +
+      '</div>').join('');
+
+    return '<div class="border border-gray-200 rounded-xl p-4 mb-4">' +
+      '<div class="grid grid-cols-12 gap-2 mb-3">' +
+        '<input data-sp-idx="' + si + '" data-sp-head="code" value="' + esc(sp.code) + '" placeholder="Код" class="col-span-3 px-2 py-2 border border-gray-300 rounded text-sm outline-none focus:border-[#00AEC7]" />' +
+        '<input data-sp-idx="' + si + '" data-sp-head="name" value="' + esc(sp.name) + '" placeholder="Название специальности" class="col-span-8 px-2 py-2 border border-gray-300 rounded text-sm outline-none focus:border-[#00AEC7]" />' +
+        '<button data-action="ref-sp-del" data-idx="' + si + '" class="col-span-1 text-red-600 hover:text-red-800" title="Удалить специальность">' + icon('trash-2', 'w-4 h-4') + '</button>' +
+      '</div>' +
+      '<p class="text-xs text-gray-500 mb-2">Вузы и количество грантов:</p>' +
+      uniList +
+      '<button data-action="ref-sp-uni-add" data-sp="' + si + '" class="mt-1 px-3 py-1 text-xs bg-gray-100 hover:bg-gray-200 rounded font-medium">+ Прикрепить вуз</button>' +
+    '</div>';
+  }).join('');
+
+  const spCard = '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
+    '<div class="flex items-center justify-between mb-4"><h3 class="text-lg font-bold text-gray-900">Специальности</h3>' +
+      '<div class="flex gap-2">' +
+        '<button data-action="ref-sp-add" class="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 rounded-lg font-medium">+ Специальность</button>' +
+        '<button data-action="ref-sp-save" class="px-3 py-1.5 text-sm bg-[#00AEC7] hover:bg-[#0096ab] text-white rounded-lg font-medium">Сохранить</button>' +
+      '</div></div>' +
+    (spCards || '<p class="text-sm text-gray-400">Нет специальностей</p>') + '</div>';
+
+  // --- Школы ---
+  const schoolsText = (r.schools || []).join('\n');
+  const schCard = '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200 mb-8">' +
+    '<div class="flex items-center justify-between mb-4"><h3 class="text-lg font-bold text-gray-900">Школы (по одной в строке)</h3>' +
+      '<button data-action="ref-sch-save" class="px-3 py-1.5 text-sm bg-[#00AEC7] hover:bg-[#0096ab] text-white rounded-lg font-medium">Сохранить</button></div>' +
+    '<textarea data-schools rows="12" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:border-[#00AEC7] font-mono">' + esc(schoolsText) + '</textarea>' +
+    '<p class="text-xs text-gray-400 mt-1">Всего: ' + (r.schools || []).length + '</p></div>';
+
+  return uniCard + spCard + schCard;
+}
+
+// ---------- Админ: кандидаты ----------
+function candidatesContent() {
+  const apps = S.applications ? S.applications.applicants : [];
+  let rows;
+  if (!S.applications) rows = '<tr><td colspan="6" class="px-6 py-12 text-center text-gray-400">Загрузка…</td></tr>';
+  else if (!apps.length) rows = '<tr><td colspan="6" class="px-6 py-12 text-center text-gray-500">Нет поданных заявок</td></tr>';
+  else {
+    let lastGroup = null;
+    rows = apps.map(app => {
+      const groupKey = app.opGroup + '|' + app.universityCode;
+      let head = '';
+      if (groupKey !== lastGroup) {
+        lastGroup = groupKey;
+        head = '<tr class="bg-gray-100"><td colspan="6" class="px-6 py-3 font-bold text-gray-700">' +
+          esc(app.specialtyName) + ' · ' + esc(app.universityName) +
+          ' <span class="text-sm font-medium text-gray-500">(грантов: ' + app.grantsInGroup + ')</span></td></tr>';
+      }
+      const docs = (app.docs || []).map(d =>
+        '<a href="/api/admin/applications/' + app.id + '/doc/' + esc(d.field) + '" target="_blank" rel="noopener" class="inline-flex items-center text-xs text-[#00AEC7] hover:underline mr-2">' +
+          icon('file-down', 'w-3.5 h-3.5 mr-0.5') + esc(d.label) + '</a>').join('') || '<span class="text-xs text-gray-400">—</span>';
+      const status = app.isWinner
+        ? '<span class="px-2 py-1 inline-flex text-xs font-bold rounded-full bg-green-100 text-green-800">Грант</span>'
+        : '<span class="px-2 py-1 inline-flex text-xs font-medium rounded-full bg-gray-100 text-gray-600">Резерв</span>';
+      return head + '<tr class="hover:bg-gray-50 ' + (app.isWinner ? 'bg-green-50' : '') + '">' +
+        '<td class="px-6 py-4 text-gray-500 font-medium">' + app.rank + '</td>' +
+        '<td class="px-6 py-4"><div class="font-medium text-gray-900">' + esc(app.fullName) + '</div>' +
+          '<div class="text-xs text-gray-500">ИИН: ' + esc(app.iin) + '</div>' +
+          '<div class="text-xs text-gray-500">' + esc(app.phone) + ' · ' + esc(app.region) + '</div>' +
+          '<div class="text-xs text-gray-400">' + esc(app.school) + '</div></td>' +
+        '<td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">' + app.totalEnt +
+          '<div class="text-xs text-gray-400">творч.: ' + (app.creativeExam || 0) + '</div></td>' +
+        '<td class="px-6 py-4">' + docs + '</td>' +
+        '<td class="px-6 py-4 whitespace-nowrap"><span class="px-3 py-1 inline-flex text-sm font-bold rounded-full bg-blue-100 text-blue-800">' + app.score.toFixed(1) + '</span></td>' +
+        '<td class="px-6 py-4 whitespace-nowrap">' + status + '</td></tr>';
+    }).join('');
+  }
+
+  return '<div class="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden"><div class="overflow-x-auto">' +
+    '<table class="min-w-full divide-y divide-gray-200"><thead class="bg-gray-50"><tr>' +
+      '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">№</th>' +
+      '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Кандидат</th>' +
+      '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">ЕНТ</th>' +
+      '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Документы</th>' +
+      '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Балл</th>' +
+      '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Статус</th>' +
+    '</tr></thead><tbody class="bg-white divide-y divide-gray-200">' + rows + '</tbody></table></div></div>';
+}
+
+// ---------- Админ: администраторы ----------
+function adminsContent() {
+  const list = (S.admins || []).map(a =>
+    '<tr class="hover:bg-gray-50"><td class="px-6 py-4 font-medium text-gray-900">' + esc(a.username) + '</td>' +
+      '<td class="px-6 py-4 text-sm">' + (a.role === 'admin' ? 'Администратор' : 'Наблюдатель') + '</td>' +
+      '<td class="px-6 py-4 text-right">' +
+        (a.id === S.admin.me.id ? '<span class="text-xs text-gray-400">вы</span>'
+          : '<button data-action="del-admin" data-id="' + a.id + '" class="text-red-600 hover:text-red-800 text-sm font-medium">Удалить</button>') +
+      '</td></tr>').join('');
+
+  return '<div class="grid grid-cols-1 lg:grid-cols-3 gap-8">' +
+    '<div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">' +
+      '<table class="min-w-full divide-y divide-gray-200"><thead class="bg-gray-50"><tr>' +
+        '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Логин</th>' +
+        '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Роль</th>' +
+        '<th class="px-6 py-4"></th></tr></thead><tbody class="divide-y divide-gray-200">' + list + '</tbody></table></div>' +
+    '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
+      '<h3 class="text-lg font-bold text-gray-900 mb-4">Добавить администратора</h3>' +
+      '<form data-form="create-admin" class="space-y-4" novalidate>' +
+        '<div><label class="block text-sm font-medium text-gray-700 mb-1">Логин</label>' +
+          '<input name="username" required class="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:border-[#00AEC7]" />' +
+          '<p data-err="username" class="text-red-500 text-xs mt-1"></p></div>' +
+        '<div><label class="block text-sm font-medium text-gray-700 mb-1">Пароль (мин. 10 символов)</label>' +
+          '<input name="password" type="password" required class="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:border-[#00AEC7]" />' +
+          '<p data-err="password" class="text-red-500 text-xs mt-1"></p></div>' +
+        '<div><label class="block text-sm font-medium text-gray-700 mb-1">Роль</label>' +
+          '<select name="role" class="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:border-[#00AEC7]">' +
+            '<option value="viewer">Наблюдатель (только просмотр)</option><option value="admin">Администратор (полный доступ)</option></select></div>' +
+        '<p id="admin-form-banner" class="text-red-500 text-sm"></p>' +
+        '<button type="submit" class="w-full px-4 py-2 bg-[#00AEC7] hover:bg-[#0096ab] text-white font-bold rounded-lg">Создать</button>' +
       '</form></div></div>';
 }
 
@@ -311,94 +576,16 @@ function adminPanel() {
 
   const tabs = '<div class="flex mb-6 flex-wrap gap-2">' +
     tabBtn('settings', 'Настройки отбора', null) +
+    (isFull ? tabBtn('refs', 'Справочники', null) : '') +
     tabBtn('candidates', 'Кандидаты', S.applications ? S.applications.count : '…') +
     (isFull ? tabBtn('admins', 'Администраторы', S.admins ? S.admins.length : '…') : '') +
   '</div>';
 
   let content = '';
-  if (S.adminTab === 'settings') {
-    const baseRows = BASE_GRADES.map(item =>
-      '<div class="flex items-center justify-between"><span class="text-sm text-gray-700">' + item.l + '</span>' +
-        '<input type="number" data-weight="' + item.id + '" value="' + (s.weights[item.id] != null ? s.weights[item.id] : 0) + '"' + ro + ' class="w-20 px-2 py-1 border border-gray-300 rounded text-center outline-none focus:border-[#00AEC7] disabled:bg-gray-100" /></div>').join('');
-
-    const wInput = (id, value) =>
-      '<input type="number" data-weight="' + id + '" value="' + (value != null ? value : 0) + '"' + ro + ' class="w-full px-3 py-1 border border-gray-300 rounded outline-none focus:border-[#00AEC7] text-sm font-medium disabled:bg-gray-100" />';
-
-    const quotaRows = (S.config ? S.config.quotas : []).map(q =>
-      '<div class="flex flex-col border-b border-gray-100 pb-2"><span class="text-xs text-gray-500 mb-1 leading-tight">' + esc(q.label) + '</span>' + wInput(q.id, s.weights[q.id]) + '</div>').join('');
-    const achRows = (S.config ? S.config.achievements : []).map(a =>
-      '<div class="flex flex-col border-b border-gray-100 pb-2"><span class="text-xs text-gray-500 mb-1 leading-tight">' + esc(a.label) + '</span>' + wInput(a.id, s.weights[a.id]) + '</div>').join('');
-
-    content = '<div class="grid grid-cols-1 lg:grid-cols-3 gap-8">' +
-      '<div class="lg:col-span-1 space-y-8">' +
-        '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
-          '<h3 class="text-lg font-bold text-gray-900 mb-4 flex items-center text-[#00AEC7]">' + icon('shield-alert', 'w-5 h-5') + '<span class="ml-2 text-gray-900">Базовые настройки</span></h3>' +
-          '<div class="mb-2"><label class="block text-sm font-medium text-gray-700 mb-2">Количество выделяемых грантов</label>' +
-            '<input type="number" data-grant value="' + s.grantCount + '"' + ro + ' class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#00AEC7] outline-none font-bold text-xl disabled:bg-gray-100" /></div></div>' +
-        '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
-          '<h3 class="text-lg font-bold text-gray-900 mb-4">Ценность оценок (баллы)</h3><div class="space-y-4">' + baseRows + '</div></div>' +
-      '</div>' +
-      '<div class="lg:col-span-2 bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
-        '<h3 class="text-lg font-bold text-gray-900 mb-6">Стоимость критериев (доп. баллы к ЕНТ)</h3>' +
-        '<div class="mb-8"><h4 class="font-semibold text-gray-700 bg-gray-50 py-2 px-4 rounded mb-4">Социальные квоты</h4>' +
-          '<div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 px-4">' + quotaRows + '</div></div>' +
-        '<div><h4 class="font-semibold text-gray-700 bg-gray-50 py-2 px-4 rounded mb-4">Достижения</h4>' +
-          '<div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 px-4">' + achRows + '</div></div>' +
-      '</div></div>' +
-      (isFull ? '' : '<p class="text-sm text-gray-400 mt-4">Режим наблюдателя: изменение настроек недоступно.</p>');
-  } else if (S.adminTab === 'candidates') {
-    const apps = S.applications ? S.applications.applicants : [];
-    let rows;
-    if (!S.applications) rows = '<tr><td colspan="5" class="px-6 py-12 text-center text-gray-400">Загрузка…</td></tr>';
-    else if (!apps.length) rows = '<tr><td colspan="5" class="px-6 py-12 text-center text-gray-500">Нет поданных заявок</td></tr>';
-    else rows = apps.map(app =>
-      '<tr class="hover:bg-gray-50 ' + (app.isWinner ? 'bg-green-50' : '') + '">' +
-        '<td class="px-6 py-4 text-gray-500 font-medium">' + app.rank + '</td>' +
-        '<td class="px-6 py-4"><div class="font-medium text-gray-900">' + esc(app.fullName) + '</div>' +
-          '<div class="text-xs text-gray-500">ИИН: ' + esc(app.iin) + ' · ' + esc(app.region) + '</div></td>' +
-        '<td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">' + app.totalEnt + '</td>' +
-        '<td class="px-6 py-4"><div class="text-sm text-gray-900">' + esc(app.opGroup) + '</div><div class="text-xs text-gray-500">ВУЗ: ' + esc(app.universityCode) + '</div></td>' +
-        '<td class="px-6 py-4 whitespace-nowrap"><span class="px-3 py-1 inline-flex text-sm font-bold rounded-full bg-blue-100 text-blue-800">' + app.score.toFixed(1) + '</span></td></tr>').join('');
-
-    content = '<div class="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden"><div class="overflow-x-auto">' +
-      '<table class="min-w-full divide-y divide-gray-200"><thead class="bg-gray-50"><tr>' +
-        '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">№</th>' +
-        '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Кандидат</th>' +
-        '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">ЕНТ</th>' +
-        '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Спец. / ОП</th>' +
-        '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Балл</th>' +
-      '</tr></thead><tbody class="bg-white divide-y divide-gray-200">' + rows + '</tbody></table></div></div>';
-  } else if (S.adminTab === 'admins') {
-    const list = (S.admins || []).map(a =>
-      '<tr class="hover:bg-gray-50"><td class="px-6 py-4 font-medium text-gray-900">' + esc(a.username) + '</td>' +
-        '<td class="px-6 py-4 text-sm">' + (a.role === 'admin' ? 'Администратор' : 'Наблюдатель') + '</td>' +
-        '<td class="px-6 py-4 text-right">' +
-          (a.id === S.admin.me.id ? '<span class="text-xs text-gray-400">вы</span>'
-            : '<button data-action="del-admin" data-id="' + a.id + '" class="text-red-600 hover:text-red-800 text-sm font-medium">Удалить</button>') +
-        '</td></tr>').join('');
-
-    content = '<div class="grid grid-cols-1 lg:grid-cols-3 gap-8">' +
-      '<div class="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">' +
-        '<table class="min-w-full divide-y divide-gray-200"><thead class="bg-gray-50"><tr>' +
-          '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Логин</th>' +
-          '<th class="px-6 py-4 text-left text-xs font-medium text-gray-500 uppercase">Роль</th>' +
-          '<th class="px-6 py-4"></th></tr></thead><tbody class="divide-y divide-gray-200">' + list + '</tbody></table></div>' +
-      '<div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-200">' +
-        '<h3 class="text-lg font-bold text-gray-900 mb-4">Добавить администратора</h3>' +
-        '<form data-form="create-admin" class="space-y-4" novalidate>' +
-          '<div><label class="block text-sm font-medium text-gray-700 mb-1">Логин</label>' +
-            '<input name="username" required class="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:border-[#00AEC7]" />' +
-            '<p data-err="username" class="text-red-500 text-xs mt-1"></p></div>' +
-          '<div><label class="block text-sm font-medium text-gray-700 mb-1">Пароль (мин. 10 символов)</label>' +
-            '<input name="password" type="password" required class="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:border-[#00AEC7]" />' +
-            '<p data-err="password" class="text-red-500 text-xs mt-1"></p></div>' +
-          '<div><label class="block text-sm font-medium text-gray-700 mb-1">Роль</label>' +
-            '<select name="role" class="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:border-[#00AEC7]">' +
-              '<option value="viewer">Наблюдатель (только просмотр)</option><option value="admin">Администратор (полный доступ)</option></select></div>' +
-          '<p id="admin-form-banner" class="text-red-500 text-sm"></p>' +
-          '<button type="submit" class="w-full px-4 py-2 bg-[#00AEC7] hover:bg-[#0096ab] text-white font-bold rounded-lg">Создать</button>' +
-        '</form></div></div>';
-  }
+  if (S.adminTab === 'settings') content = settingsContent(isFull, s, ro);
+  else if (S.adminTab === 'refs') content = refsContent(isFull);
+  else if (S.adminTab === 'candidates') content = candidatesContent();
+  else if (S.adminTab === 'admins') content = adminsContent();
 
   return '<div class="animate-fade-in">' + header + tabs + content + '</div>';
 }
@@ -411,7 +598,6 @@ function adminView() {
 
 // ---------- Главный рендер ----------
 function render() {
-  const published = S.config && S.config.resultsPublished;
   let main;
   if (S.activeTab === 'form') main = formView();
   else if (S.activeTab === 'results') main = resultsView();
@@ -472,11 +658,21 @@ document.addEventListener('click', (e) => {
 
   if (action === 'tab') setTab(t.dataset.tab);
   else if (action === 'menu') { S.menuOpen = !S.menuOpen; render(); }
-  else if (action === 'admin-tab') { S.adminTab = t.dataset.atab; render(); }
+  else if (action === 'admin-tab') { S.adminTab = t.dataset.atab; if (t.dataset.atab === 'refs') S.refs = cloneRefs(S.settings); render(); }
   else if (action === 'publish') doPublish(true);
   else if (action === 'unpublish') doPublish(false);
   else if (action === 'logout') doLogout();
   else if (action === 'del-admin') doDeleteAdmin(Number(t.dataset.id));
+  // Справочники
+  else if (action === 'ref-uni-add') { readUniFromDom(); S.refs.universities.push({ code: '', short: '', name: '' }); render(); }
+  else if (action === 'ref-uni-del') { readUniFromDom(); S.refs.universities.splice(Number(t.dataset.idx), 1); render(); }
+  else if (action === 'ref-uni-save') saveUniversities();
+  else if (action === 'ref-sp-add') { readSpFromDom(); S.refs.specialties.push({ code: '', name: '', universities: [] }); render(); }
+  else if (action === 'ref-sp-del') { readSpFromDom(); S.refs.specialties.splice(Number(t.dataset.idx), 1); render(); }
+  else if (action === 'ref-sp-uni-add') { readSpFromDom(); const sp = S.refs.specialties[Number(t.dataset.sp)]; sp.universities = sp.universities || []; sp.universities.push({ code: (S.refs.universities[0] || {}).code || '', grants: 0 }); render(); }
+  else if (action === 'ref-sp-uni-del') { readSpFromDom(); S.refs.specialties[Number(t.dataset.sp)].universities.splice(Number(t.dataset.idx), 1); render(); }
+  else if (action === 'ref-sp-save') saveSpecialties();
+  else if (action === 'ref-sch-save') saveSchools();
 });
 
 document.addEventListener('submit', (e) => {
@@ -489,43 +685,79 @@ document.addEventListener('submit', (e) => {
   else if (kind === 'create-admin') submitCreateAdmin(form);
 });
 
-// Сохранение настроек при изменении любого поля весов / количества грантов.
+// Обработка изменений в форме и настройках.
 let saveTimer = null;
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.matches('[data-weight], [data-grant]')) {
+  if (el.matches('[data-weight]')) {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveSettings, 300);
+  } else if (el.name === 'opGroup') {
+    repopulateUniversities(el.value);
+  } else if (el.name === 'school') {
+    toggleOtherSchool(el.value);
   }
 });
 
-// ---------- Действия ----------
+// Зависимый список вузов при выборе специальности (без полного ре-рендера формы).
+function repopulateUniversities(specialtyCode) {
+  const sel = document.querySelector('select[name="universityCode"]');
+  if (!sel) return;
+  const sp = (S.config.specialties || []).find(s => String(s.code) === String(specialtyCode));
+  if (!sp) {
+    sel.innerHTML = '<option value="">— сначала выберите специальность —</option>';
+    return;
+  }
+  const byCode = new Map((S.config.universities || []).map(u => [String(u.code), u]));
+  sel.innerHTML = '<option value="">— выберите университет —</option>' +
+    (sp.universities || []).map(u => {
+      const info = byCode.get(String(u.code));
+      const label = info ? (info.code + ' — ' + (info.short || info.name)) : u.code;
+      return '<option value="' + esc(u.code) + '">' + esc(label) + '</option>';
+    }).join('');
+}
+
+function toggleOtherSchool(value) {
+  const box = document.querySelector('[data-other-school]');
+  if (!box) return;
+  const input = box.querySelector('input[name="schoolOther"]');
+  if (value === '__other__') { box.classList.remove('hidden'); if (input) input.required = true; }
+  else { box.classList.add('hidden'); if (input) { input.required = false; input.value = ''; } }
+}
+
+// ---------- Действия: подача заявки ----------
 async function submitApplication(form) {
-  const root = form;
-  setFieldErrors(root, null);
+  setFieldErrors(form, null);
   const banner = document.getElementById('form-banner');
   if (banner) banner.classList.add('hidden');
 
   const f = form.elements;
-  const body = {
-    fullName: f.fullName.value, iin: f.iin.value, region: f.region.value,
-    totalEnt: f.totalEnt.value, subject1: f.subject1.value, subject2: f.subject2.value,
-    studyForm: f.studyForm.value, opGroup: f.opGroup.value, universityCode: f.universityCode.value,
-    creativeExam1: f.creativeExam1.value, creativeExam2: f.creativeExam2.value,
-    grade5Count: f.grade5Count.value, grade4Count: f.grade4Count.value, grade3Count: f.grade3Count.value,
-    gpa: f.gpa.value, achievementCodes: f.achievementCodes.value,
-    quotas: {}, achievements: {}
-  };
-  (S.config.quotas || []).forEach(q => { const el = f['quota_' + q.id]; body.quotas[q.id] = !!(el && el.checked); });
-  (S.config.achievements || []).forEach(a => { const el = f['ach_' + a.id]; body.achievements[a.id] = !!(el && el.checked); });
+  const fd = new FormData();
+  const textFields = ['fullName', 'iin', 'phone', 'region', 'totalEnt',
+    'entHistory', 'entReadingLiteracy', 'entMathLiteracy',
+    'subject1', 'subject1Score', 'subject2', 'subject2Score',
+    'studyForm', 'opGroup', 'universityCode', 'creativeExam',
+    'grade5Count', 'grade4Count', 'grade3Count', 'gpa'];
+  textFields.forEach(n => { if (f[n]) fd.append(n, f[n].value); });
+
+  // Школа (учитываем «Другое»).
+  let school = f.school ? f.school.value : '';
+  if (school === '__other__') school = f.schoolOther ? f.schoolOther.value : '';
+  fd.append('school', school);
+
+  (S.config.quotas || []).forEach(q => { const el = f['quota_' + q.id]; fd.append('quota_' + q.id, el && el.checked ? 'true' : 'false'); });
+  (S.config.achievements || []).forEach(a => { const el = f['ach_' + a.id]; fd.append('ach_' + a.id, el && el.checked ? 'true' : 'false'); });
+
+  const fileFields = ['docEnt', 'docCreative'].concat((S.config.achievements || []).map(a => 'docAch_' + a.id));
+  fileFields.forEach(n => { const el = f[n]; if (el && el.files && el.files[0]) fd.append(n, el.files[0]); });
 
   try {
-    await api('POST', '/api/public/applications', body);
+    await apiForm('/api/public/applications', fd);
     notify('Заявка успешно принята!');
     setTab('home');
   } catch (err) {
     if (err.status === 400 && err.data.errors) {
-      setFieldErrors(root, err.data.errors);
+      setFieldErrors(form, err.data.errors);
       if (banner) { banner.textContent = 'Проверьте правильность заполнения полей.'; banner.classList.remove('hidden'); }
     } else if (banner) {
       banner.textContent = err.message;
@@ -554,7 +786,7 @@ async function submitLogin(form) {
 async function doLogout() {
   try { await api('POST', '/api/admin/logout'); } catch (e) { /* всё равно сбрасываем */ }
   S.admin = { me: null, checked: true };
-  S.settings = null; S.applications = null; S.admins = null;
+  S.settings = null; S.applications = null; S.admins = null; S.refs = null;
   notify('Вы вышли из панели управления');
   setTab('home');
 }
@@ -562,8 +794,7 @@ async function doLogout() {
 async function saveSettings() {
   const weights = {};
   document.querySelectorAll('[data-weight]').forEach(el => { weights[el.dataset.weight] = Number(el.value) || 0; });
-  const grantEl = document.querySelector('[data-grant]');
-  const grantCount = grantEl ? Number(grantEl.value) || 0 : 0;
+  const grantCount = S.settings && S.settings.grantCount != null ? S.settings.grantCount : 0;
   try {
     S.settings = await api('PUT', '/api/admin/settings', { weights, grantCount });
     await api('GET', '/api/admin/applications').then(d => { S.applications = d; });
@@ -583,6 +814,94 @@ async function doPublish(publish) {
   } catch (err) {
     notify('Ошибка: ' + err.message);
   }
+}
+
+// ---------- Действия: справочники ----------
+function cloneRefs(settings) {
+  const s = settings || {};
+  return {
+    universities: JSON.parse(JSON.stringify(s.universities || [])),
+    specialties: JSON.parse(JSON.stringify(s.specialties || [])),
+    schools: (s.schools || []).slice()
+  };
+}
+
+function readUniFromDom() {
+  if (!S.refs) return;
+  const map = {};
+  document.querySelectorAll('[data-uni-idx]').forEach(el => {
+    const i = Number(el.dataset.uniIdx);
+    map[i] = map[i] || {};
+    map[i][el.dataset.uniField] = el.value;
+  });
+  S.refs.universities = S.refs.universities.map((u, i) => Object.assign({}, u, map[i] || {}));
+}
+
+function readSpFromDom() {
+  if (!S.refs) return;
+  const heads = {};
+  document.querySelectorAll('[data-sp-head]').forEach(el => {
+    const i = Number(el.dataset.spIdx);
+    heads[i] = heads[i] || {};
+    heads[i][el.dataset.spHead] = el.value;
+  });
+  const unis = {};
+  document.querySelectorAll('[data-sp-uni-idx]').forEach(el => {
+    const si = Number(el.dataset.spIdx);
+    const ui = Number(el.dataset.spUniIdx);
+    unis[si] = unis[si] || {};
+    unis[si][ui] = unis[si][ui] || {};
+    unis[si][ui][el.dataset.spField] = el.value;
+  });
+  S.refs.specialties = S.refs.specialties.map((sp, si) => {
+    const merged = Object.assign({}, sp, heads[si] || {});
+    if (unis[si]) {
+      merged.universities = (sp.universities || []).map((u, ui) => {
+        const patch = unis[si][ui] || {};
+        return { code: patch.code != null ? patch.code : u.code, grants: patch.grants != null ? Number(patch.grants) || 0 : u.grants };
+      });
+    }
+    return merged;
+  });
+}
+
+async function saveUniversities() {
+  readUniFromDom();
+  try {
+    const d = await api('PUT', '/api/admin/universities', { universities: S.refs.universities });
+    S.settings.universities = d.universities;
+    if (S.config) S.config.universities = d.universities;
+    S.refs.universities = JSON.parse(JSON.stringify(d.universities));
+    notify('Университеты сохранены');
+    render();
+  } catch (err) { notify('Ошибка: ' + err.message); }
+}
+
+async function saveSpecialties() {
+  readSpFromDom();
+  try {
+    const d = await api('PUT', '/api/admin/specialties', { specialties: S.refs.specialties });
+    S.settings.specialties = d.specialties;
+    if (S.config) S.config.specialties = d.specialties;
+    S.refs.specialties = JSON.parse(JSON.stringify(d.specialties));
+    await api('GET', '/api/admin/applications').then(x => { S.applications = x; });
+    notify('Специальности сохранены');
+    render();
+  } catch (err) { notify('Ошибка: ' + err.message); }
+}
+
+async function saveSchools() {
+  const ta = document.querySelector('[data-schools]');
+  const schools = ta ? ta.value.split('\n').map(s => s.trim()).filter(Boolean) : [];
+  S.refs.schools = schools;
+  try {
+    const d = await api('PUT', '/api/admin/schools', { schools });
+    S.settings.schools = d.schools;
+    if (S.config) S.config.schools = d.schools;
+    S.refs.schools = d.schools.slice();
+    notify('Школы сохранены');
+    render();
+  } catch (err) { notify('Ошибка: ' + err.message); }
 }
 
 async function submitCreateAdmin(form) {
@@ -623,7 +942,7 @@ async function doDeleteAdmin(id) {
   try {
     S.config = await api('GET', '/api/public/config');
   } catch (e) {
-    S.config = { quotas: [], achievements: [], resultsPublished: false };
+    S.config = { quotas: [], achievements: [], entSubjects: [], universities: [], specialties: [], schools: [], resultsPublished: false };
   }
   render();
 })();

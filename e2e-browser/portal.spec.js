@@ -37,18 +37,27 @@ function validIin(seed) {
   }
 }
 
+const FAKE_PDF = { name: 'doc.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test') };
+
 // Заполнить анкету валидными данными. overrides перекрывают отдельные поля.
 async function fillApplication(page, data = {}) {
   const v = {
     fullName: 'Тестов Тест Тестович',
     iin: validIin(700000000000),
+    phone: '+7 701 123 4567',
     region: 'Семей',
+    school: 'г. Семей, Гимназия № 5 имени Шакарима',
     totalEnt: '120',
+    entHistory: '18',
+    entReadingLiteracy: '9',
+    entMathLiteracy: '8',
     subject1: 'Математика',
+    subject1Score: '38',
     subject2: 'Физика',
+    subject2Score: '29',
     studyForm: 'полная',
-    opGroup: 'B059',
-    universityCode: '055',
+    opGroup: 'B001',
+    universityCode: '042',
     grade5Count: '10',
     grade4Count: '5',
     grade3Count: '0',
@@ -57,17 +66,27 @@ async function fillApplication(page, data = {}) {
   };
   await page.fill('input[name="fullName"]', v.fullName);
   await page.fill('input[name="iin"]', v.iin);
+  await page.fill('input[name="phone"]', v.phone);
   await page.fill('input[name="region"]', v.region);
+  await page.selectOption('select[name="school"]', v.school);
   await page.fill('input[name="totalEnt"]', String(v.totalEnt));
+  await page.fill('input[name="entHistory"]', String(v.entHistory));
+  await page.fill('input[name="entReadingLiteracy"]', String(v.entReadingLiteracy));
+  await page.fill('input[name="entMathLiteracy"]', String(v.entMathLiteracy));
   await page.fill('input[name="subject1"]', v.subject1);
+  await page.fill('input[name="subject1Score"]', String(v.subject1Score));
   await page.fill('input[name="subject2"]', v.subject2);
+  await page.fill('input[name="subject2Score"]', String(v.subject2Score));
   await page.selectOption('select[name="studyForm"]', v.studyForm);
-  await page.fill('input[name="opGroup"]', v.opGroup);
-  await page.fill('input[name="universityCode"]', v.universityCode);
+  // Специальность → зависимый список вузов перерисовывается, затем выбираем вуз.
+  await page.selectOption('select[name="opGroup"]', v.opGroup);
+  await page.selectOption('select[name="universityCode"]', v.universityCode);
   await page.fill('input[name="grade5Count"]', String(v.grade5Count));
   await page.fill('input[name="grade4Count"]', String(v.grade4Count));
   await page.fill('input[name="grade3Count"]', String(v.grade3Count));
   await page.fill('input[name="gpa"]', String(v.gpa));
+  // Обязательный подтверждающий документ по баллам ЕНТ.
+  await page.setInputFiles('input[name="docEnt"]', FAKE_PDF);
   return v;
 }
 
@@ -89,6 +108,8 @@ test('успешная подача анкеты через форму', async (
   // Отметим квоту и достижение — форма должна их корректно отправить.
   await page.check('input[name="quota_q3"]');
   await page.check('input[name="ach_a1"]');
+  // Достижение требует подтверждающий документ.
+  await page.setInputFiles('input[name="docAch_a1"]', FAKE_PDF);
 
   await page.getByRole('button', { name: 'Отправить заявку' }).click();
 

@@ -1,16 +1,21 @@
 'use strict';
 
+const path = require('path');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const rateLimit = require('express-rate-limit');
 const { db, getSetting, setSetting } = require('../db');
-const { computeScore } = require('../scoring');
+const { rankApplications, totalConfiguredGrants } = require('../ranking');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { verifyCsrf } = require('../middleware/csrf');
+const { uploadDir } = require('../middleware/uploads');
 const {
   validateWeights,
   validateGrantCount,
-  validateAdminInput
+  validateAdminInput,
+  validateUniversities,
+  validateSpecialties,
+  validateSchools
 } = require('../validation');
 
 const router = express.Router();
@@ -77,7 +82,10 @@ router.get('/settings', requireAuth, (req, res) => {
   res.json({
     weights: getSetting('weights', {}),
     grantCount: getSetting('grantCount', 0),
-    isRanked: getSetting('isRanked', false) === true
+    isRanked: getSetting('isRanked', false) === true,
+    universities: getSetting('universities', []),
+    specialties: getSetting('specialties', []),
+    schools: getSetting('schools', [])
   });
 });
 
@@ -101,6 +109,44 @@ router.put('/settings', requireAuth, requireRole('admin'), verifyCsrf, (req, res
   });
 });
 
+// ---------- Справочники: вузы, специальности, школы (полная замена списка) ----------
+
+router.put('/universities', requireAuth, requireRole('admin'), verifyCsrf, (req, res) => {
+  const vres = validateUniversities(req.body && req.body.universities);
+  if (!vres.ok) return res.status(400).json({ error: vres.error });
+
+  // Специальности не должны ссылаться на вуз, которого больше нет.
+  const specialties = getSetting('specialties', []);
+  const codes = new Set(vres.value.map((u) => u.code));
+  for (const sp of specialties) {
+    for (const u of sp.universities || []) {
+      if (!codes.has(String(u.code))) {
+        return res.status(400).json({
+          error: 'Вуз ' + u.code + ' используется в специальности «' + sp.name + '». Сначала уберите его оттуда.'
+        });
+      }
+    }
+  }
+
+  setSetting('universities', vres.value);
+  res.json({ universities: vres.value });
+});
+
+router.put('/specialties', requireAuth, requireRole('admin'), verifyCsrf, (req, res) => {
+  const universities = getSetting('universities', []);
+  const vres = validateSpecialties(req.body && req.body.specialties, universities);
+  if (!vres.ok) return res.status(400).json({ error: vres.error });
+  setSetting('specialties', vres.value);
+  res.json({ specialties: vres.value });
+});
+
+router.put('/schools', requireAuth, requireRole('admin'), verifyCsrf, (req, res) => {
+  const vres = validateSchools(req.body && req.body.schools);
+  if (!vres.ok) return res.status(400).json({ error: vres.error });
+  setSetting('schools', vres.value);
+  res.json({ schools: vres.value });
+});
+
 router.post('/publish', requireAuth, requireRole('admin'), verifyCsrf, (req, res) => {
   setSetting('isRanked', true);
   res.json({ isRanked: true });
@@ -115,33 +161,105 @@ router.post('/unpublish', requireAuth, requireRole('admin'), verifyCsrf, (req, r
 
 const selectAll = db.prepare('SELECT * FROM applications');
 
+// Мапа id достижения -> имя поля-документа для скачивания.
+const DOC_ROUTES = { ent: 'doc_ent', creative: 'doc_creative' };
+
 router.get('/applications', requireAuth, (req, res) => {
   const weights = getSetting('weights', {});
-  const grantCount = Number(getSetting('grantCount', 0)) || 0;
+  const specialties = getSetting('specialties', []);
+  const universities = getSetting('universities', []);
+  const uniName = new Map(universities.map((u) => [String(u.code), u.short || u.name]));
+  const spName = new Map(specialties.map((s) => [String(s.code), s.name]));
 
-  const rows = selectAll.all().map((row) => {
-    const app = {
-      ...row,
-      quotas: safeParse(row.quotas),
-      achievements: safeParse(row.achievements)
-    };
+  const rows = selectAll.all().map((row) => ({
+    ...row,
+    quotas: safeParse(row.quotas),
+    achievements: safeParse(row.achievements)
+  }));
+
+  const { items } = rankApplications(rows, weights, specialties);
+  const totalGrants = totalConfiguredGrants(specialties);
+
+  const list = items.map((e) => {
+    const row = e.row;
+    const achDocs = safeParse(row.achievement_docs);
+    // Список доступных для скачивания документов: [{ field, label }].
+    const docs = [];
+    if (row.doc_ent) docs.push({ field: 'ent', label: 'ЕНТ' });
+    if (row.doc_creative) docs.push({ field: 'creative', label: 'Творческий' });
+    for (const id of Object.keys(achDocs)) {
+      if (achDocs[id]) docs.push({ field: 'ach_' + id, label: 'Достижение: ' + id });
+    }
+
     return {
       id: row.id,
       createdAt: row.created_at,
       fullName: row.full_name,
       iin: row.iin,
       region: row.region,
+      phone: row.phone,
+      school: row.school,
       totalEnt: row.total_ent,
+      entHistory: row.ent_history,
+      entReadingLiteracy: row.ent_reading_literacy,
+      entMathLiteracy: row.ent_math_literacy,
+      subject1: row.subject1,
+      subject2: row.subject2,
+      subject1Score: row.subject1_score,
+      subject2Score: row.subject2_score,
+      studyForm: row.study_form,
+      creativeExam: row.creative_exam,
+      grade5Count: row.grade5_count,
+      grade4Count: row.grade4_count,
+      grade3Count: row.grade3_count,
+      gpa: row.gpa,
+      quotas: row.quotas,
+      achievements: row.achievements,
       opGroup: row.op_group,
+      specialtyName: spName.get(String(row.op_group)) || row.op_group,
       universityCode: row.university_code,
-      score: computeScore(app, weights)
+      universityName: uniName.get(String(row.university_code)) || row.university_code,
+      docs,
+      score: e.score,
+      rank: e.rank,
+      grantsInGroup: e.grantsInGroup,
+      isWinner: e.isWinner
     };
   });
 
-  rows.sort((a, b) => b.score - a.score);
-  const list = rows.map((r, i) => ({ ...r, rank: i + 1, isWinner: i < grantCount }));
+  res.json({ count: list.length, totalGrants, applicants: list });
+});
 
-  res.json({ count: list.length, grantCount, applicants: list });
+// Скачивание подтверждающего документа заявки.
+const selectAppDocs = db.prepare(
+  'SELECT doc_ent, doc_creative, achievement_docs FROM applications WHERE id = ?'
+);
+
+router.get('/applications/:id/doc/:field', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Некорректный id' });
+
+  const row = selectAppDocs.get(id);
+  if (!row) return res.status(404).json({ error: 'Заявка не найдена' });
+
+  const field = String(req.params.field);
+  let filename = null;
+  if (DOC_ROUTES[field]) {
+    filename = row[DOC_ROUTES[field]];
+  } else if (field.startsWith('ach_')) {
+    const achId = field.slice(4);
+    const docs = safeParse(row.achievement_docs);
+    filename = docs[achId] || null;
+  }
+
+  // Защита от path traversal: принимаем только «плоское» имя файла.
+  if (!filename || !/^[A-Za-z0-9._-]+$/.test(filename)) {
+    return res.status(404).json({ error: 'Документ не найден' });
+  }
+
+  res.sendFile(path.join(uploadDir, filename), (err) => {
+    if (err && !res.headersSent) res.status(404).json({ error: 'Документ не найден' });
+  });
 });
 
 // ---------- Управление администраторами (только роль admin) ----------
